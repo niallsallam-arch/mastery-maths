@@ -30,7 +30,7 @@ function Session() {
   const params = useSearchParams();
   const short = params.get("m") === "short";
   const devSkip = process.env.NODE_ENV !== "production" && params.get("skip") === "1"; // dev only: start at main work
-  const [sessionId, setSessionId] = useState<number | null>(null);
+  const [ready, setReady] = useState(false);
   const [minutes, setMinutes] = useState(20);
   const [autoRead, setAutoRead] = useState(false);
   const [phase, setPhase] = useState<"loading" | "item" | "feedback" | "intro" | "challengeDone" | "film" | "summary" | "break" | "offer" | "checkpoint" | "example">("loading");
@@ -51,6 +51,8 @@ function Session() {
 
   const active = useRef(0), lastInput = useRef(Date.now()), shownAt = useRef(0), feedbackAt = useRef(0), busy = useRef(false), reviewEmpty = useRef(false);
   // Learner settings state: breaks pause the clock; the calculator flag is per question.
+  // The session row is only created on her first answer or break; until then `sid` is null.
+  const sid = useRef<number | null>(null), creating = useRef<Promise<number> | null>(null);
   const paused = useRef(false), midOffered = useRef(false), calcOpened = useRef(false), pendingCheck = useRef<Check | null>(null), prefer = useRef<{ skillId: string; avoid: string } | null>(null);
   const brk = useRef<{ id: Promise<number | null>; started: number; resume: "item" | "next" } | null>(null);
   const total = minutes * 60_000;
@@ -68,15 +70,25 @@ function Session() {
     }, 1000);
     return () => { clearInterval(t); window.removeEventListener("keydown", touch); window.removeEventListener("pointerdown", touch); };
   }, []);
-  useEffect(() => { if (!sessionId) return; const t = setInterval(() => api("tick", { sessionId, activeMs: active.current }).catch(() => {}), 30_000); return () => clearInterval(t); }, [sessionId]);
+  useEffect(() => { const t = setInterval(() => { if (sid.current) api("tick", { sessionId: sid.current, activeMs: active.current }).catch(() => {}); }, 30_000); return () => clearInterval(t); }, []);
+  function ensureSession(): Promise<number> {
+    if (sid.current) return Promise.resolve(sid.current);
+    if (!creating.current) creating.current = api<{ sessionId: number }>("session/start", { short }).then((s) => { sid.current = s.sessionId; return s.sessionId; }).finally(() => { creating.current = null; });
+    return creating.current;
+  }
 
   useEffect(() => {
     (async () => {
       try {
         const st = await api("state"); setAutoRead(st.settings.autoRead); if (st.settings.factTargetMs) setFactTarget(st.settings.factTargetMs);
-        const s = await api("session/start", { short }); setMinutes(s.minutes);
-        if (devSkip) { active.current = Math.round(s.minutes * 0.3) * 60_000 + 60_000; reviewEmpty.current = true; }
-        setSessionId(s.sessionId);
+        const s = await api("session/peek", { short }); setMinutes(s.minutes);
+        if (s.resume) {
+          // A reload or a trip Home within 30 minutes carries on: same session, clock where it was, no second fact sprint.
+          sid.current = s.resume.sessionId; active.current = s.resume.activeMs;
+          if (s.resume.activeMs >= (s.minutes * 60_000) / 2) midOffered.current = true;
+          setStats((x) => ({ ...x, n: s.resume.questions, c: s.resume.correct }));
+        } else if (devSkip) { active.current = Math.round(s.minutes * 0.3) * 60_000 + 60_000; reviewEmpty.current = true; }
+        setReady(true);
       } catch { router.push("/"); }
     })();
   }, [short, router, devSkip]);
@@ -90,25 +102,25 @@ function Session() {
   }, [bounds.facts, bounds.review, bounds.film]);
 
   const advance = useCallback(async (skipOffer = false) => {
-    if (!sessionId) return;
+    if (!ready) return;
     const seg = pickSegment();
     // Once per session, at the halfway mark, offer a break between questions.
     if (!skipOffer && !midOffered.current && seg !== "film" && active.current >= total / 2) { midOffered.current = true; setPhase("offer"); return; }
     setSegment(seg);
     setResult(null); setAiText(undefined); setAnswer(""); setFlash(null);
     if (seg === "film") {
-      const f = await api<{ items: FilmItem[] }>("gamefilm", { sessionId });
+      const f = sid.current ? await api<{ items: FilmItem[] }>("gamefilm", { sessionId: sid.current }) : { items: [] };
       setFilm(f.items); setPhase(f.items.length ? "film" : "summary");
-      if (!f.items.length) api("tick", { sessionId, activeMs: active.current, end: true });
+      if (!f.items.length && sid.current) api("tick", { sessionId: sid.current, activeMs: active.current, end: true });
       return;
     }
-    const r = await api("next", { sessionId, segment: seg, prefer: prefer.current?.skillId, avoid: prefer.current?.avoid });
+    const r = await api("next", { sessionId: sid.current ?? 0, segment: seg, prefer: prefer.current?.skillId, avoid: prefer.current?.avoid });
     prefer.current = null;
     if (r.empty) { reviewEmpty.current = true; return advance(true); }
     if (r.example) { setExample(r.example); setPhase("example"); if (autoRead) speak(r.example.speak); return; }
     if (r.intro) { setIntro(r.intro); setPhase("intro"); return; }
     if (r.item) { calcOpened.current = false; setItem(r.item); setPhase("item"); shownAt.current = Date.now(); if (autoRead) speak(r.item.speak); }
-  }, [sessionId, pickSegment, autoRead, total]);
+  }, [ready, pickSegment, autoRead, total]);
 
   // After an answer: a finished challenge block shows its checkpoint first.
   function afterAnswer() {
@@ -124,9 +136,9 @@ function Session() {
 
   // Breaks pause the active-time clock and are logged. "item" returns to the same question; "next" moves on.
   function startBreak(kind: "self" | "prompted", resume: "item" | "next") {
-    if (busy.current || !sessionId) return;
+    if (busy.current || !ready) return;
     paused.current = true;
-    brk.current = { id: api<{ id: number }>("break/start", { sessionId, kind }).then((x) => x.id).catch(() => null), started: Date.now(), resume };
+    brk.current = { id: ensureSession().then((sessionId) => api<{ id: number }>("break/start", { sessionId, kind })).then((x) => x.id).catch(() => null), started: Date.now(), resume };
     setPhase("break");
   }
   function endBreak() {
@@ -141,13 +153,15 @@ function Session() {
     else advance(true);
   }
 
-  useEffect(() => { if (sessionId) advance(); }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ready) advance(); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function submit(resp: string) {
     if (!item || busy.current || !resp.trim()) return;
     busy.current = true;
     try {
-      const r = await api<Result>("answer", { itemId: item.id, response: resp, ms: Date.now() - shownAt.current, calc: calcOpened.current });
+      const ms = Date.now() - shownAt.current;
+      const sessionId = await ensureSession();
+      const r = await api<Result>("answer", { itemId: item.id, response: resp, ms, calc: calcOpened.current, sessionId, activeMs: active.current });
       pendingCheck.current = r.checkpoint ?? null;
       setStats((s) => ({ n: s.n + 1, c: s.c + (r.correct ? 1 : 0), fast: s.fast + (r.fluent ? 1 : 0), mastered: r.event?.type === "mastered" ? [...s.mastered, r.event.skill] : s.mastered }));
       if (r.event?.type === "mastered") showToast(`Mastered: ${r.event.skill}`);
@@ -312,6 +326,6 @@ function Session() {
   async function label(l: "careless" | "didnt_know") {
     await api("label", { attemptId: film[0].id, label: l });
     const rest = film.slice(1); setFilm(rest);
-    if (!rest.length) { setPhase("summary"); api("tick", { sessionId, activeMs: active.current, end: true }); }
+    if (!rest.length) { setPhase("summary"); if (sid.current) api("tick", { sessionId: sid.current, activeMs: active.current, end: true }); }
   }
 }

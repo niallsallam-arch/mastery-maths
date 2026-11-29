@@ -139,3 +139,21 @@ Claude: at the end of any session that changes the project, add a dated entry he
 - "Check and tell me before changing anything" is a useful instruction. It turns a vague worry into a list of facts and a list of choices.
 - Time zones are a display question and a logic question. Fixing how a time is shown does not fix how days are counted.
 - Do not trust a remembered rule about clocks. British Columbia stopped changing its clocks in 2026; the test caught the assumption that winter is still an hour behind summer.
+
+## 2026-11-29 · 10. Fixing what the session check found
+
+**What happened.** Entry 9 ended with a list of findings and five choices. Four were approved and built; the fifth (counting mouse movement as activity) was left until there are real sessions to look at.
+
+**What changed.**
+1. The day streak is counted in Vancouver days. Before, an evening session and the next afternoon's session could land on the same day on the server's clock and count as one.
+2. The sessions table has a Status column: Finished, In progress, or Left early.
+3. Nothing is saved when the session page opens. The session is created on her first answer, so opening and closing the page no longer leaves an empty row. Old empty rows are hidden from the table, not deleted.
+4. A reload, or going Home and back, within 30 minutes carries on the same session with the clock where it was. Before, it started a new session and repeated the fact sprint. Active time is now also saved with every answer, not only every 30 seconds.
+
+**How it was checked.** 160 automated tests (154 before), including one that walks through page open, first answer, reload and finish against a throwaway database. Then a run in a real browser on a database shaped like the live one: no row on page open, the same session after a reload at 12 minutes, and the right status on each row.
+
+**Lessons.**
+- Findings first, then choices, then code. Each fix here was one line in a list before it was a change.
+- Decide what "a session" is before counting them. It used to mean "the page was opened". It now means "she answered something".
+- Hide old data that no longer fits; do not delete it. The empty rows are still in the database if they are ever wanted.
+- One new column made two features possible: knowing when she was last active is what allows both the resume and the status.

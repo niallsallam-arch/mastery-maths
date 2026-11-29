@@ -25,6 +25,7 @@ CREATE INDEX IF NOT EXISTS breaks_session ON breaks(session_id);
 const ADDED_COLUMNS: [table: string, column: string, type: string][] = [
   ["attempts", "calc", "INTEGER"],          // 1 if the on-screen calculator was opened for this answer
   ["skill_state", "example_at", "INTEGER"], // when the worked example was last completed for this learning period
+  ["sessions", "last_seen", "INTEGER"],     // her last activity in the session, used to resume it and to tell "left early" from "in progress"
 ];
 async function migrate(c: Client) {
   await c.executeMultiple(SCHEMA);

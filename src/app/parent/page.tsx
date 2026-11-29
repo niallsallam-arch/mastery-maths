@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, Button, Card, Login } from "@/components/ui";
 import { formatDate, formatDateTime, DISPLAY_ZONE_LABEL } from "@/lib/time";
+import { sessionStatus } from "@/lib/rules";
 
 type Skill = { id: string; title: string; strand: string; status: string; stage: number; level: number };
 type Data = {
@@ -13,7 +14,7 @@ type Data = {
   week: { attempts: number; accuracy: number | null; focus: number | null; careless: number; labelled: number };
   settings: { rewards: Record<string, number>; currency: string; interests: string; autoRead: boolean; minutes: number; shortMinutes: number; ai: boolean; name: string; timeMultiplier: number; calculator: boolean };
   ai: boolean;
-  sessions: { id: number; started: number; minutes: number; active_ms: number; questions: number; breaks: number; prompted: number; break_seconds: number }[];
+  sessions: { id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }[];
   attempts: { ts: number; skill: string; mode: string; correct: number; ms: number; flags: string; label: string; prompt: string; response: string; answer: string; calc: number | null }[];
 };
 
@@ -21,6 +22,7 @@ const STATUS: Record<string, [string, string]> = {
   mastered: ["Mastered", "bg-teal text-white"], learning: ["Filling gap", "bg-gold-soft text-ink border border-gold/50"],
   check: ["Re-checking", "bg-rose-soft text-ink"], unknown: ["Not tested", "bg-paper text-soft border border-line"],
 };
+const STATUS_LABEL = { finished: "Finished", "in progress": "In progress", "left early": "Left early" } as const;
 const pct = (x: number | null) => (x === null ? "–" : `${Math.round(x * 100)}%`);
 
 export default function Parent() {
@@ -135,11 +137,12 @@ export default function Parent() {
         {d.sessions.length === 0 ? <p className="text-soft">No sessions yet.</p> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-soft text-left"><tr><th className="py-1">When ({DISPLAY_ZONE_LABEL})</th><th>Planned</th><th>Active</th><th>Questions</th><th>Breaks</th><th>Break time</th></tr></thead>
+              <thead className="text-soft text-left"><tr><th className="py-1">When ({DISPLAY_ZONE_LABEL})</th><th>Status</th><th>Planned</th><th>Active</th><th>Questions</th><th>Breaks</th><th>Break time</th></tr></thead>
               <tbody>
                 {d.sessions.map((x) => (
                   <tr key={x.id} className="border-t border-line">
                     <td className="py-1 pr-2 whitespace-nowrap">{formatDateTime(x.started)}</td>
+                    <td className="pr-2">{STATUS_LABEL[sessionStatus(x.ended, x.last_seen, Date.now())]}</td>
                     <td className="pr-2">{x.minutes} min</td><td className="pr-2">{Math.round(x.active_ms / 60_000)} min</td><td className="pr-2">{x.questions}</td>
                     <td className="pr-2">{x.breaks}{x.prompted > 0 ? ` (${x.prompted} prompted)` : ""}</td><td>{x.breaks ? `${Math.round(x.break_seconds / 6) / 10} min` : "–"}</td>
                   </tr>

@@ -49,3 +49,13 @@ export function blockInfo(idx: number, total: number): BlockInfo {
   const last = sizes.length || 1;
   return { block: last, blocks: last, q: sizes[last - 1] ?? 1, blockSize: sizes[last - 1] ?? 1, lastInBlock: true, lastBlock: true };
 }
+
+// ── sessions
+/** A session left unfinished can be picked up again for this long after her last activity. */
+export const SESSION_RESUME_MS = 30 * 60_000;
+export type SessionStatus = "finished" | "in progress" | "left early";
+/** Finished means she reached the end screen. Otherwise it is still open for 30 minutes, then counts as left early. */
+export function sessionStatus(ended: number | null, lastSeen: number | null, now: number): SessionStatus {
+  if (ended) return "finished";
+  return lastSeen && now - lastSeen < SESSION_RESUME_MS ? "in progress" : "left early";
+}

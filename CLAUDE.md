@@ -32,9 +32,16 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 - `src/lib/ai.ts`: Claude API. Explanations after a wrong answer (guarded: must contain the code-computed answer, else static steps shown) and the weekly parent summary. The AI never marks.
 - `src/lib/db.ts`: libSQL (local `local.db`; production Turso). Schema auto-creates. Columns added after the first release go in `ADDED_COLUMNS`, which adds each one only if it is missing, so the live database upgrades itself and keeps its rows. Never change or drop an existing column.
 - `src/lib/auth.ts`: two passcodes (student, parent) via env; signed cookie.
-- `src/lib/time.ts`: the parent dashboard shows every date and time in America/Vancouver, labelled "Vancouver time", whatever the viewer's device. Use `formatDateTime` and `formatDate`; do not call `toLocaleString` directly on the dashboard.
+- `src/lib/time.ts`: the parent dashboard shows every date and time in America/Vancouver, labelled "Vancouver time", whatever the viewer's device. Use `formatDateTime` and `formatDate`; do not call `toLocaleString` directly on the dashboard. The day streak is also counted in Vancouver days (`dayKey`, `countStreak`), never on the server's clock.
 - Pages: `/` student home, `/session` session runner (fact sprint → check-back → main → game film), `/parent` dashboard and settings (including a recent sessions table with breaks, and a "Calc" column on recent answers).
 - Dev shortcut: `/session?skip=1` jumps to main work (development only).
+
+## Sessions (how time is counted and saved)
+- Active time is counted in the browser: one second at a time while the tab is visible, she is not on a break, and she has pressed a key or clicked in the last 60 seconds. Mouse movement does not count. Active time, not the wall clock, decides when a session ends.
+- Nothing is saved when the session page opens (`session/peek`). The session row is created on her first answer or first break (`session/start`).
+- Active time is saved with every answer and every 30 seconds, and each save stamps `sessions.last_seen`.
+- Resume: an unfinished session of the same planned length with activity in the last 30 minutes (`SESSION_RESUME_MS`) is carried on after a reload or a trip Home, with the clock where it was. `ended` is set only when she reaches the end screen.
+- Dashboard status comes from `sessionStatus`: Finished, In progress (unfinished, active in the last 30 minutes) or Left early. Rows with no answers and no breaks are not listed.
 
 ## Settings (parent dashboard, stored in the `settings` table)
 - `rewards`, `currency`, `interests`, `autoRead`, `minutes`, `shortMinutes`, `ai`, `name`.
@@ -55,7 +62,7 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 ## Commands
 - `npm install --legacy-peer-deps`
 - `npm run dev` (dev passcodes: amira / parent)
-- `npx vitest run` (154 tests; generators checked at 400 problems per skill per level against an independent evaluator; `tests/rules.test.ts` covers the pure rules; `tests/engine.test.ts` drives the engine against a throwaway local database)
+- `npx vitest run` (160 tests; generators checked at 400 problems per skill per level against an independent evaluator; `tests/rules.test.ts` covers the pure rules; `tests/engine.test.ts` drives the engine against a throwaway local database)
 - `npx next build`
 
 ## Conventions

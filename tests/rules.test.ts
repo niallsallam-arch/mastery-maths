@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { SKILLS, SKILL, sayStep } from "../src/lib/skills";
-import { clampMultiplier, factIsFluent, factTargetMs, countsTowardMastery, masteryReached, blockSizes, blockInfo } from "../src/lib/rules";
+import { clampMultiplier, factIsFluent, factTargetMs, countsTowardMastery, masteryReached, blockSizes, blockInfo, sessionStatus, SESSION_RESUME_MS } from "../src/lib/rules";
 import { evaluate, show } from "../src/lib/calc";
 
 describe("extra time on speed targets", () => {
@@ -112,5 +112,15 @@ describe("worked example read-aloud", () => {
   it("turns symbols into words", () => {
     expect(sayStep("c = √25 = 5 cm")).toBe("c equals the square root of 25 equals 5 cm");
     expect(sayStep("3² + 4² = 25")).toMatch(/3 squared \+ 4 squared equals 25/);
+  });
+});
+
+describe("session status", () => {
+  const now = 1_800_000_000_000;
+  it("tells finished, in progress and left early apart", () => {
+    expect(sessionStatus(now - 1000, now - 1000, now)).toBe("finished");
+    expect(sessionStatus(null, now - 60_000, now)).toBe("in progress");
+    expect(sessionStatus(null, now - SESSION_RESUME_MS - 1, now)).toBe("left early");
+    expect(sessionStatus(null, null, now)).toBe("left early"); // rows saved before last_seen existed
   });
 });
