@@ -7,7 +7,8 @@
 //  • facts are trained to speed (3 s, scaled by the extra-time learner setting) because fluency frees working memory
 import { randomUUID } from "crypto";
 import { SKILLS, SKILL, skillsInGrade, GRADES, Problem, sayStep } from "./skills";
-import { factIsFluent, masteryReached, blockInfo, blockSizes } from "./rules";
+import { factIsFluent, masteryReached, blockInfo, blockSizes, SESSION_RESUME_MS } from "./rules";
+import { dayKey, countStreak } from "./time";
 import { check } from "./check";
 import { levelOf } from "./level";
 import { all, one, run, getSettings } from "./db";
@@ -175,7 +176,8 @@ export interface SubmitResult {
   event?: { type: "mastered"; skill: string } | { type: "reopened"; skill: string } | { type: "traced"; skills: string[] } | { type: "challengeDone"; grade: number; correct: number; total: number; passed: boolean; reward: number; currency: string; holes: string[] };
 }
 
-export async function submit(itemId: string, response: string, ms: number, calcOpened = false): Promise<SubmitResult | null> {
+/** `sessionId` is used when the question was served before the session row existed (the row is created on her first answer). */
+export async function submit(itemId: string, response: string, ms: number, calcOpened = false, sessionId?: number): Promise<SubmitResult | null> {
   const row = await one<{ payload: string }>("SELECT payload FROM pending WHERE id = ?", [itemId]);
   if (!row) return null;
   await run("DELETE FROM pending WHERE id = ?", [itemId]);
@@ -190,7 +192,7 @@ export async function submit(itemId: string, response: string, ms: number, calcO
   if (!res.correct && p.mode !== "fact" && ms < 2500 && !res.feedback) { flags.push("rushed"); coach = "That was very quick. Slow down and read it twice. Speed comes later."; }
 
   const ins = await run("INSERT INTO attempts(ts, session_id, skill_id, mode, level, prompt, answer, response, correct, ms, flags, payload, calc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    [now, p.sessionId, p.skillId ?? `fact:${p.fact}`, p.mode, p.level, p.problem.prompt, p.problem.answer, response, res.correct ? 1 : 0, ms, flags.join(","), JSON.stringify({ steps: p.problem.steps, visual: p.problem.visual }), calc ? 1 : 0]);
+    [now, p.sessionId || sessionId || null, p.skillId ?? `fact:${p.fact}`, p.mode, p.level, p.problem.prompt, p.problem.answer, response, res.correct ? 1 : 0, ms, flags.join(","), JSON.stringify({ steps: p.problem.steps, visual: p.problem.visual }), calc ? 1 : 0]);
   const out: SubmitResult = { correct: res.correct, answer: p.problem.answer, feedback: res.feedback, steps: p.problem.steps, attemptId: Number(ins.lastInsertRowid), coach };
 
   if (p.mode === "fact" && p.fact) {
@@ -293,12 +295,23 @@ export async function gameFilm(sessionId: number) {
 }
 
 // ── sessions
+// A session row is created on her first answer (or first break), not when the page opens, so opening and
+// closing the page leaves nothing behind. Every save also stamps `last_seen`.
 export async function startSession(minutes: number) {
-  const r = await run("INSERT INTO sessions(started, minutes) VALUES(?,?)", [Date.now(), minutes]);
+  const now = Date.now();
+  const r = await run("INSERT INTO sessions(started, minutes, last_seen) VALUES(?,?,?)", [now, minutes, now]);
   return Number(r.lastInsertRowid);
 }
 export async function tickSession(id: number, activeMs: number, end = false) {
-  await run(`UPDATE sessions SET active_ms = MAX(active_ms, ?)${end ? ", ended = ?" : ""} WHERE id = ?`, end ? [activeMs, Date.now(), id] : [activeMs, id]);
+  const now = Date.now();
+  await run(`UPDATE sessions SET active_ms = MAX(active_ms, ?), last_seen = ?${end ? ", ended = ?" : ""} WHERE id = ?`, end ? [activeMs, now, now, id] : [activeMs, now, id]);
+}
+/** An unfinished session of the same length, active in the last 30 minutes: a reload carries on from here. */
+export async function findResumable(minutes: number, now = Date.now()) {
+  const s = await one<{ id: number; active_ms: number }>("SELECT id, active_ms FROM sessions WHERE ended IS NULL AND minutes = ? AND last_seen >= ? ORDER BY id DESC LIMIT 1", [minutes, now - SESSION_RESUME_MS]);
+  if (!s) return null;
+  const a = await one<{ n: number; c: number }>("SELECT COUNT(*) n, COALESCE(SUM(correct), 0) c FROM attempts WHERE session_id = ?", [s.id]);
+  return { sessionId: Number(s.id), activeMs: Number(s.active_ms), questions: Number(a?.n ?? 0), correct: Number(a?.c ?? 0) };
 }
 
 // ── breaks (a learner setting: she can pause, and is offered a pause at the midpoint and between challenge blocks)
@@ -310,13 +323,16 @@ export async function endBreak(id: number, seconds: number) {
   await run("UPDATE breaks SET seconds = ? WHERE id = ?", [Math.max(0, Math.min(3600, Math.round(seconds) || 0)), id]);
 }
 export async function recentSessions(limit = 12) {
-  return all<{ id: number; started: number; minutes: number; active_ms: number; questions: number; breaks: number; prompted: number; break_seconds: number }>(
-    `SELECT s.id, s.started, s.minutes, s.active_ms,
+  // Rows with no answers and no breaks are left out: they are page opens from before sessions were created on the first answer.
+  return all<{ id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }>(
+    `SELECT s.id, s.started, s.minutes, s.active_ms, s.ended, s.last_seen,
        (SELECT COUNT(*) FROM attempts a WHERE a.session_id = s.id) questions,
        (SELECT COUNT(*) FROM breaks b WHERE b.session_id = s.id) breaks,
        (SELECT COUNT(*) FROM breaks b WHERE b.session_id = s.id AND b.kind = 'prompted') prompted,
        (SELECT COALESCE(SUM(b.seconds), 0) FROM breaks b WHERE b.session_id = s.id) break_seconds
-     FROM sessions s ORDER BY s.started DESC LIMIT ?`, [limit]);
+     FROM sessions s
+     WHERE EXISTS (SELECT 1 FROM attempts a WHERE a.session_id = s.id) OR EXISTS (SELECT 1 FROM breaks b WHERE b.session_id = s.id)
+     ORDER BY s.started DESC LIMIT ?`, [limit]);
 }
 
 // ── overview (student home and parent dashboard)
@@ -331,9 +347,8 @@ export async function overview() {
   const hoursLeft = grades.reduce((h, g) => h + (g.passed && g.mastered === g.total ? 0 : HOURS_PER_GRADE * (1 - g.mastered / g.total)), 0);
   const sess = await all<{ started: number; active_ms: number }>("SELECT started, active_ms FROM sessions ORDER BY started DESC");
   const activeHours = sess.reduce((a, s) => a + Number(s.active_ms), 0) / 3_600_000;
-  const days = [...new Set(sess.filter((s) => Number(s.active_ms) > 120_000).map((s) => new Date(Number(s.started)).toDateString()))];
-  let streak = 0;
-  for (let d = new Date(); ; d.setDate(d.getDate() - 1)) { if (days.includes(d.toDateString())) streak++; else if (streak || d.toDateString() !== new Date().toDateString()) break; }
+  // A day counts toward the streak if it has a session with more than 2 active minutes. Days are Vancouver days.
+  const streak = countStreak(sess.filter((s) => Number(s.active_ms) > 120_000).map((s) => dayKey(Number(s.started))), dayKey(Date.now()));
   const facts = await all<{ box: number }>("SELECT box FROM fact_state");
   const rewards = await all<{ id: number; grade: number; amount: number; earned: number; paid: number | null }>("SELECT * FROM rewards ORDER BY earned");
   const week = await one<{ n: number; c: number; w: number; careless: number; labelled: number }>(

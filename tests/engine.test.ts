@@ -137,6 +137,40 @@ describe("engine with learner settings", () => {
     expect(seen).toEqual([null, null, null, 4, null, null, null, null]);
   });
 
+  it("saves nothing until her first answer, then resumes the same session after a reload", async () => {
+    const before = Number((await D.one<{ n: number }>("SELECT COUNT(*) n FROM sessions"))!.n);
+    await D.run("UPDATE sessions SET ended = ? WHERE ended IS NULL", [Date.now()]); // close the sessions earlier tests left open
+    expect(await E.findResumable(20)).toBeNull();
+
+    // page open: a question is served with no session yet, and no row is written
+    const first = await E.nextItem(0, "facts");
+    if (!("item" in first)) throw new Error("expected a fact");
+    expect(Number((await D.one<{ n: number }>("SELECT COUNT(*) n FROM sessions"))!.n)).toBe(before);
+
+    // first answer: the row is created and the answer is filed under it
+    const id = await E.startSession(20);
+    const row = await D.one<{ payload: string }>("SELECT payload FROM pending WHERE id = ?", [first.item.id]);
+    const r = (await E.submit(first.item.id, JSON.parse(row!.payload).problem.answer, 2000, false, id))!;
+    expect(Number((await D.one<{ session_id: number }>("SELECT session_id FROM attempts WHERE id = ?", [r.attemptId]))!.session_id)).toBe(id);
+    await E.tickSession(id, 7 * 60_000);
+
+    // reload: same session, clock where it was
+    expect(await E.findResumable(20)).toEqual({ sessionId: id, activeMs: 7 * 60_000, questions: 1, correct: 1 });
+    expect(await E.findResumable(10)).toBeNull();                                   // a different length starts fresh
+    expect(await E.findResumable(20, Date.now() + 31 * 60_000)).toBeNull();          // too long ago
+    await E.tickSession(id, 20 * 60_000, true);
+    expect(await E.findResumable(20)).toBeNull();                                   // finished sessions are not reopened
+
+    const listed = (await E.recentSessions()).find((x) => Number(x.id) === id)!;
+    expect(Number(listed.ended)).toBeGreaterThan(0);
+    expect(Number(listed.last_seen)).toBeGreaterThan(0);
+  });
+
+  it("leaves empty page-open rows out of the sessions list", async () => {
+    const r = await D.run("INSERT INTO sessions(started, minutes) VALUES(?, 20)", [Date.now()]);
+    expect((await E.recentSessions(50)).some((x) => Number(x.id) === Number(r.lastInsertRowid))).toBe(false);
+  });
+
   it("logs breaks and counts them per session", async () => {
     const a = await E.startBreak(sessionId, "self"), b = await E.startBreak(sessionId, "prompted");
     await E.endBreak(a, 42); await E.endBreak(b, 60);

@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, Button, Card, Login } from "@/components/ui";
+import { formatDate, formatDateTime, DISPLAY_ZONE_LABEL } from "@/lib/time";
+import { sessionStatus } from "@/lib/rules";
 
 type Skill = { id: string; title: string; strand: string; status: string; stage: number; level: number };
 type Data = {
@@ -12,7 +14,7 @@ type Data = {
   week: { attempts: number; accuracy: number | null; focus: number | null; careless: number; labelled: number };
   settings: { rewards: Record<string, number>; currency: string; interests: string; autoRead: boolean; minutes: number; shortMinutes: number; ai: boolean; name: string; timeMultiplier: number; calculator: boolean };
   ai: boolean;
-  sessions: { id: number; started: number; minutes: number; active_ms: number; questions: number; breaks: number; prompted: number; break_seconds: number }[];
+  sessions: { id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }[];
   attempts: { ts: number; skill: string; mode: string; correct: number; ms: number; flags: string; label: string; prompt: string; response: string; answer: string; calc: number | null }[];
 };
 
@@ -20,6 +22,7 @@ const STATUS: Record<string, [string, string]> = {
   mastered: ["Mastered", "bg-teal text-white"], learning: ["Filling gap", "bg-gold-soft text-ink border border-gold/50"],
   check: ["Re-checking", "bg-rose-soft text-ink"], unknown: ["Not tested", "bg-paper text-soft border border-line"],
 };
+const STATUS_LABEL = { finished: "Finished", "in progress": "In progress", "left early": "Left early" } as const;
 const pct = (x: number | null) => (x === null ? "–" : `${Math.round(x * 100)}%`);
 
 export default function Parent() {
@@ -80,11 +83,12 @@ export default function Parent() {
 
       {d.rewards.length > 0 && (
         <Card className="mb-6">
-          <h2 className="text-xl font-semibold mb-3">Rewards</h2>
+          <h2 className="text-xl font-semibold mb-1">Rewards</h2>
+          <p className="text-soft text-sm mb-3">Dates in {DISPLAY_ZONE_LABEL}.</p>
           {d.rewards.map((r) => (
             <div key={r.id} className="flex items-center justify-between py-2 border-b border-line last:border-0">
-              <span>Grade {r.grade} challenge, {new Date(r.earned).toLocaleDateString("en-CA")}: {cur}{r.amount}</span>
-              {r.paid ? <span className="text-soft">Paid {new Date(r.paid).toLocaleDateString("en-CA")}</span> : <Button kind="quiet" onClick={async () => { await api("parent/paid", { id: r.id }); load(); }}>Mark paid</Button>}
+              <span>Grade {r.grade} challenge, {formatDate(r.earned)}: {cur}{r.amount}</span>
+              {r.paid ? <span className="text-soft">Paid {formatDate(r.paid)}</span> : <Button kind="quiet" onClick={async () => { await api("parent/paid", { id: r.id }); load(); }}>Mark paid</Button>}
             </div>
           ))}
         </Card>
@@ -133,11 +137,12 @@ export default function Parent() {
         {d.sessions.length === 0 ? <p className="text-soft">No sessions yet.</p> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-soft text-left"><tr><th className="py-1">When</th><th>Planned</th><th>Active</th><th>Questions</th><th>Breaks</th><th>Break time</th></tr></thead>
+              <thead className="text-soft text-left"><tr><th className="py-1">When ({DISPLAY_ZONE_LABEL})</th><th>Status</th><th>Planned</th><th>Active</th><th>Questions</th><th>Breaks</th><th>Break time</th></tr></thead>
               <tbody>
                 {d.sessions.map((x) => (
                   <tr key={x.id} className="border-t border-line">
-                    <td className="py-1 pr-2 whitespace-nowrap">{new Date(x.started).toLocaleString("en-CA", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
+                    <td className="py-1 pr-2 whitespace-nowrap">{formatDateTime(x.started)}</td>
+                    <td className="pr-2">{STATUS_LABEL[sessionStatus(x.ended, x.last_seen, Date.now())]}</td>
                     <td className="pr-2">{x.minutes} min</td><td className="pr-2">{Math.round(x.active_ms / 60_000)} min</td><td className="pr-2">{x.questions}</td>
                     <td className="pr-2">{x.breaks}{x.prompted > 0 ? ` (${x.prompted} prompted)` : ""}</td><td>{x.breaks ? `${Math.round(x.break_seconds / 6) / 10} min` : "–"}</td>
                   </tr>
@@ -152,11 +157,11 @@ export default function Parent() {
         <h2 className="text-xl font-semibold mb-3">Recent answers</h2>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead className="text-soft text-left"><tr><th className="py-1">When</th><th>Skill</th><th>Mode</th><th>Question</th><th>Her answer</th><th>Right</th><th>Secs</th><th>Calc</th><th>Flags</th></tr></thead>
+            <thead className="text-soft text-left"><tr><th className="py-1">When ({DISPLAY_ZONE_LABEL})</th><th>Skill</th><th>Mode</th><th>Question</th><th>Her answer</th><th>Right</th><th>Secs</th><th>Calc</th><th>Flags</th></tr></thead>
             <tbody>
               {d.attempts.slice(0, 80).map((a, i) => (
                 <tr key={i} className="border-t border-line">
-                  <td className="py-1 pr-2 whitespace-nowrap">{new Date(a.ts).toLocaleString("en-CA", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
+                  <td className="py-1 pr-2 whitespace-nowrap">{formatDateTime(a.ts)}</td>
                   <td className="pr-2">{a.skill}</td><td className="pr-2">{a.mode}</td><td className="pr-2">{a.prompt}</td>
                   <td className={`pr-2 ${a.correct ? "" : "text-rose"}`}>{a.response}</td><td className="pr-2">{a.correct ? "✓" : a.answer}</td>
                   <td className="pr-2">{(a.ms / 1000).toFixed(1)}</td><td className="pr-2">{a.calc ? "Used" : ""}</td><td>{[a.flags?.replace(/^,/, ""), a.label].filter(Boolean).join(" ")}</td>

@@ -50,18 +50,25 @@ async function handle(req: NextRequest, path: string[]) {
       const [ov, s] = await Promise.all([E.overview(), getSettings()]);
       return ok({ ...ov, settings: { name: s.name, autoRead: s.autoRead, minutes: s.minutes, shortMinutes: s.shortMinutes, currency: s.currency, rewards: s.rewards, factTargetMs: factTargetMs(s.timeMultiplier) } });
     }
-    case "session/start": {
+    case "session/peek": { // page open: nothing is saved yet; an unfinished session of this length is offered back
+      const s = await getSettings();
+      const minutes = body.short ? s.shortMinutes : s.minutes;
+      return ok({ minutes, resume: await E.findResumable(minutes) });
+    }
+    case "session/start": { // called on her first answer or first break
       const s = await getSettings();
       const minutes = body.short ? s.shortMinutes : s.minutes;
       return ok({ sessionId: await E.startSession(minutes), minutes });
     }
-    case "next": return ok(await E.nextItem(Number(body.sessionId), body.segment, typeof body.prefer === "string" ? body.prefer : undefined, typeof body.avoid === "string" ? body.avoid : undefined));
+    case "next": return ok(await E.nextItem(Number(body.sessionId) || 0, body.segment, typeof body.prefer === "string" ? body.prefer : undefined, typeof body.avoid === "string" ? body.avoid : undefined));
     case "example/done": await E.completeExample(String(body.skillId)); return ok({});
     case "break/start": return ok({ id: await E.startBreak(Number(body.sessionId), body.kind === "prompted" ? "prompted" : "self") });
     case "break/end": await E.endBreak(Number(body.id), Number(body.seconds)); return ok({});
     case "challenge/start": return ok({ id: await E.startChallenge(Number(body.grade)) });
     case "answer": {
-      const r = await E.submit(String(body.itemId), String(body.response ?? ""), Number(body.ms) || 0, body.calc === true);
+      const sid = Number(body.sessionId) || undefined;
+      const r = await E.submit(String(body.itemId), String(body.response ?? ""), Number(body.ms) || 0, body.calc === true, sid);
+      if (r && sid && Number.isFinite(Number(body.activeMs))) await E.tickSession(sid, Number(body.activeMs)); // keeps the saved clock current to her last answer
       return r ? ok(r) : NextResponse.json({ error: "expired" }, { status: 410 });
     }
     case "explain": {
