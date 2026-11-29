@@ -123,3 +123,19 @@ Claude: at the end of any session that changes the project, add a dated entry he
 - Take screenshots from a scratch database, never the real one. Entry 7 is why.
 - Looking at the screenshots found two things the tests did not: the first practice question could repeat the worked example, and the calculator had no bracket keys.
 - Keep personal context out of the repository. Settings are described by what they do. The code, comments, commit messages and this journal say nothing about why.
+
+## 2026-11-29 · 9. Dashboard times in Vancouver time, and a look at how session time is counted
+
+**What changed.** Every date and time on the parent dashboard (recent sessions, recent answers, rewards) is now shown in Vancouver time whatever device it is viewed on, and labelled as such. Before, it used the clock of whoever was looking, so the same session read differently from another country.
+
+**What was only looked at.** Asked Claude to check how "active minutes" are worked out and whether an unfinished session is saved, and to report back before touching any of that logic. The findings:
+- A session is saved the moment the session page opens, before any question is answered.
+- Active time counts one second at a time while the tab is visible, she is not on a break, and she has pressed a key or clicked within the last minute. It is sent to the database every 30 seconds.
+- A session only gets an "ended" stamp if she reaches the summary screen. One that is closed early is kept, with its active time up to the last 30-second save.
+- Reloading the page starts a new session from the fact sprint.
+- The day streak is worked out on the server's clock, which is not Vancouver's.
+
+**Lessons.**
+- "Check and tell me before changing anything" is a useful instruction. It turns a vague worry into a list of facts and a list of choices.
+- Time zones are a display question and a logic question. Fixing how a time is shown does not fix how days are counted.
+- Do not trust a remembered rule about clocks. British Columbia stopped changing its clocks in 2026; the test caught the assumption that winter is still an hour behind summer.
