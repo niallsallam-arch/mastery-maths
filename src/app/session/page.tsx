@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { api, Button, Card, FractionBar, SpeakButton, speak } from "@/components/ui";
 import { levelOf } from "@/lib/level";
+import { SESSION_KEY } from "@/lib/rules";
 import { BreakScreen, Calculator, Checkpoint, Example, MidpointOffer, WorkedExample } from "@/components/learner";
 
 type Item = { id: string; mode: string; skillTitle?: string; grade?: number; prompt: string; speak: string; kind: string; choices?: string[]; unit?: string; visual?: { type: "fractionBar"; parts: number; shaded: number }; progress?: { idx: number; total: number; block: number; blocks: number; q: number; blockSize: number }; calculator?: boolean };
@@ -25,6 +26,10 @@ const SEG_LABEL: Record<string, string> = { facts: "Fact sprint", review: "Quick
 
 export default function Page() { return <Suspense><Session /></Suspense>; }
 
+// The session this tab is in, kept for a reload. The home page clears it, so every Start is a new session.
+const remembered = () => { try { return Number(sessionStorage.getItem(SESSION_KEY)) || 0; } catch { return 0; } };
+const remember = (id: number) => { try { sessionStorage.setItem(SESSION_KEY, String(id)); } catch {} };
+
 function Session() {
   const router = useRouter();
   const params = useSearchParams();
@@ -40,6 +45,7 @@ function Session() {
   const [result, setResult] = useState<Result | null>(null);
   const [aiText, setAiText] = useState<string | null | undefined>(undefined);
   const [answer, setAnswer] = useState("");
+  const [given, setGiven] = useState(""); // what she answered, typed or chosen, for the feedback screen
   const [flash, setFlash] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [film, setFilm] = useState<FilmItem[]>([]);
@@ -73,7 +79,7 @@ function Session() {
   useEffect(() => { const t = setInterval(() => { if (sid.current) api("tick", { sessionId: sid.current, activeMs: active.current }).catch(() => {}); }, 30_000); return () => clearInterval(t); }, []);
   function ensureSession(): Promise<number> {
     if (sid.current) return Promise.resolve(sid.current);
-    if (!creating.current) creating.current = api<{ sessionId: number }>("session/start", { short }).then((s) => { sid.current = s.sessionId; return s.sessionId; }).finally(() => { creating.current = null; });
+    if (!creating.current) creating.current = api<{ sessionId: number }>("session/start", { short }).then((s) => { sid.current = s.sessionId; remember(s.sessionId); return s.sessionId; }).finally(() => { creating.current = null; });
     return creating.current;
   }
 
@@ -81,9 +87,10 @@ function Session() {
     (async () => {
       try {
         const st = await api("state"); setAutoRead(st.settings.autoRead); if (st.settings.factTargetMs) setFactTarget(st.settings.factTargetMs);
-        const s = await api("session/peek", { short }); setMinutes(s.minutes);
+        const s = await api("session/peek", { short, resumeId: remembered() }); setMinutes(s.minutes);
         if (s.resume) {
-          // A reload or a trip Home within 30 minutes carries on: same session, clock where it was, no second fact sprint.
+          // A reload of this page within 30 minutes carries on: same session, clock where it was, no second fact sprint.
+          // Pressing Start on the home page is always a new session (the home page forgets the remembered one).
           sid.current = s.resume.sessionId; active.current = s.resume.activeMs;
           if (s.resume.activeMs >= (s.minutes * 60_000) / 2) midOffered.current = true;
           setStats((x) => ({ ...x, n: s.resume.questions, c: s.resume.correct }));
@@ -173,12 +180,15 @@ function Session() {
         setTimeout(afterAnswer, item.mode === "fact" ? 1100 : 900);
         return;
       }
-      setResult(r); setPhase("feedback"); feedbackAt.current = Date.now();
+      setGiven(resp.trim()); setResult(r); setPhase("feedback"); feedbackAt.current = Date.now();
       if (item.mode !== "fact" && !r.feedback?.startsWith("Right amount")) {
         api<{ text: string | null }>("explain", { attemptId: r.attemptId }).then((x) => setAiText(x.text)).catch(() => setAiText(null));
       } else setAiText(null);
     } catch { busy.current = false; showToast("Something went wrong saving that. Try again."); }
   }
+
+  // The explanation timer starts when the explanation is on screen, not while it is still loading.
+  useEffect(() => { if (phase === "feedback" && aiText !== undefined) feedbackAt.current = Date.now(); }, [phase, aiText]);
 
   async function gotIt() {
     if (result && item?.mode !== "fact") {
@@ -250,7 +260,7 @@ function Session() {
             <p className="text-xl mb-4">{result.feedback}</p>
           ) : (
             <>
-              <p className="text-xl mb-1">You put <span className="font-semibold">{answer || "—"}</span>. The answer is <span className="font-semibold text-teal">{item.unit === "$" ? "$" : ""}{result.answer}{item.unit && item.unit !== "$" ? ` ${item.unit}` : ""}</span>.</p>
+              <p className="text-xl mb-1">You put <span className="font-semibold">{given}</span>. The answer is <span className="font-semibold text-teal">{item.unit === "$" ? "$" : ""}{result.answer}{item.unit && item.unit !== "$" ? ` ${item.unit}` : ""}</span>.</p>
               {result.feedback && <p className="text-soft mb-2">{result.feedback}</p>}
             </>
           )}
@@ -265,7 +275,7 @@ function Session() {
               )}
             </div>
           )}
-          <Button onClick={gotIt} className="mt-2">{item.mode === "fact" ? "Next" : "Got it. Try another"}</Button>
+          <Button onClick={gotIt} disabled={item.mode !== "fact" && aiText === undefined} className="mt-2">{item.mode === "fact" ? "Next" : "Got it. Try another"}</Button>
         </Card>
       )}
 

@@ -7,7 +7,7 @@
 //  • facts are trained to speed (3 s, scaled by the extra-time learner setting) because fluency frees working memory
 import { randomUUID } from "crypto";
 import { SKILLS, SKILL, skillsInGrade, GRADES, Problem, sayStep } from "./skills";
-import { factIsFluent, masteryReached, blockInfo, blockSizes, SESSION_RESUME_MS } from "./rules";
+import { factIsFluent, masteryReached, blockInfo, blockSizes, SESSION_RESUME_MS, EXPLAIN_MIN_MS } from "./rules";
 import { dayKey, countStreak } from "./time";
 import { check } from "./check";
 import { levelOf } from "./level";
@@ -282,7 +282,8 @@ export async function submit(itemId: string, response: string, ms: number, calcO
 }
 
 export async function recordExplainTime(attemptId: number, ms: number) {
-  const flag = ms < 4000 ? ",skipped" : "";
+  // "skipped" means she moved past the explanation quickly. The answer itself is already saved, with what she typed, as wrong.
+  const flag = ms < EXPLAIN_MIN_MS ? ",skipped" : "";
   await run("UPDATE attempts SET explain_ms = ?, flags = COALESCE(flags,'') || ? WHERE id = ?", [ms, flag, attemptId]);
   return { skipped: !!flag };
 }
@@ -296,19 +297,35 @@ export async function gameFilm(sessionId: number) {
 
 // ── sessions
 // A session row is created on her first answer (or first break), not when the page opens, so opening and
-// closing the page leaves nothing behind. Every save also stamps `last_seen`.
+// closing the page leaves nothing behind. `last_seen` is her last answer or break; the 30-second save of the
+// clock does not move it, so a tab left open does not keep a session alive.
+const LAST_ACTIVITY = `MAX(COALESCE((SELECT MAX(a.ts) FROM attempts a WHERE a.session_id = sessions.id), 0),
+  COALESCE((SELECT MAX(b.ts + b.seconds * 1000) FROM breaks b WHERE b.session_id = sessions.id), 0))`;
+/** Close unfinished sessions as left early, stamped with her last answer or break. With `idleSince`, only those quiet since then. */
+export async function closeOpenSessions(idleSince?: number) {
+  await run(`UPDATE sessions SET left_at = COALESCE(NULLIF(${LAST_ACTIVITY}, 0), last_seen, started)
+    WHERE ended IS NULL AND left_at IS NULL${idleSince === undefined ? "" : " AND COALESCE(last_seen, 0) < ?"}`, idleSince === undefined ? [] : [idleSince]);
+}
+/** Every start is its own session: whatever was still open is closed first. */
 export async function startSession(minutes: number) {
+  await closeOpenSessions();
   const now = Date.now();
   const r = await run("INSERT INTO sessions(started, minutes, last_seen) VALUES(?,?,?)", [now, minutes, now]);
   return Number(r.lastInsertRowid);
 }
-export async function tickSession(id: number, activeMs: number, end = false) {
+/** Saves the active-time clock. `activity` (an answer) also stamps `last_seen`; the background save does not. */
+export async function tickSession(id: number, activeMs: number, end = false, activity = false) {
   const now = Date.now();
-  await run(`UPDATE sessions SET active_ms = MAX(active_ms, ?), last_seen = ?${end ? ", ended = ?" : ""} WHERE id = ?`, end ? [activeMs, now, now, id] : [activeMs, now, id]);
+  const sets = ["active_ms = MAX(active_ms, ?)"], args: number[] = [activeMs];
+  // An answer in the newest session reopens it if it had been closed for being quiet (she sat a while, then carried on in the same tab).
+  if (activity || end) { sets.push("last_seen = ?", "left_at = CASE WHEN id = (SELECT MAX(id) FROM sessions) THEN NULL ELSE left_at END"); args.push(now); }
+  if (end) { sets.push("ended = ?"); args.push(now); }
+  await run(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`, [...args, id]);
 }
-/** An unfinished session of the same length, active in the last 30 minutes: a reload carries on from here. */
-export async function findResumable(minutes: number, now = Date.now()) {
-  const s = await one<{ id: number; active_ms: number }>("SELECT id, active_ms FROM sessions WHERE ended IS NULL AND minutes = ? AND last_seen >= ? ORDER BY id DESC LIMIT 1", [minutes, now - SESSION_RESUME_MS]);
+/** A reload of the session page carries on this session, if it is unfinished, not closed, and she was active in the last 30 minutes. */
+export async function findResumable(id: number, minutes: number, now = Date.now()) {
+  if (!id) return null;
+  const s = await one<{ id: number; active_ms: number }>("SELECT id, active_ms FROM sessions WHERE id = ? AND ended IS NULL AND left_at IS NULL AND minutes = ? AND last_seen >= ?", [id, minutes, now - SESSION_RESUME_MS]);
   if (!s) return null;
   const a = await one<{ n: number; c: number }>("SELECT COUNT(*) n, COALESCE(SUM(correct), 0) c FROM attempts WHERE session_id = ?", [s.id]);
   return { sessionId: Number(s.id), activeMs: Number(s.active_ms), questions: Number(a?.n ?? 0), correct: Number(a?.c ?? 0) };
@@ -316,16 +333,21 @@ export async function findResumable(minutes: number, now = Date.now()) {
 
 // ── breaks (a learner setting: she can pause, and is offered a pause at the midpoint and between challenge blocks)
 export async function startBreak(sessionId: number, kind: "self" | "prompted") {
-  const r = await run("INSERT INTO breaks(session_id, ts, seconds, kind) VALUES(?,?,0,?)", [sessionId, Date.now(), kind === "prompted" ? "prompted" : "self"]);
+  const now = Date.now();
+  const r = await run("INSERT INTO breaks(session_id, ts, seconds, kind) VALUES(?,?,0,?)", [sessionId, now, kind === "prompted" ? "prompted" : "self"]);
+  await run("UPDATE sessions SET last_seen = ? WHERE id = ? AND left_at IS NULL", [now, sessionId]);
   return Number(r.lastInsertRowid);
 }
 export async function endBreak(id: number, seconds: number) {
   await run("UPDATE breaks SET seconds = ? WHERE id = ?", [Math.max(0, Math.min(3600, Math.round(seconds) || 0)), id]);
+  await run("UPDATE sessions SET last_seen = ? WHERE id = (SELECT session_id FROM breaks WHERE id = ?) AND left_at IS NULL", [Date.now(), id]);
 }
 export async function recentSessions(limit = 12) {
   // Rows with no answers and no breaks are left out: they are page opens from before sessions were created on the first answer.
-  return all<{ id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }>(
-    `SELECT s.id, s.started, s.minutes, s.active_ms, s.ended, s.last_seen,
+  await closeOpenSessions(Date.now() - SESSION_RESUME_MS); // anything quiet for 30 minutes is closed with its real end time
+  return all<{ id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; left_at: number | null; last_activity: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }>(
+    `SELECT s.id, s.started, s.minutes, s.active_ms, s.ended, s.last_seen, s.left_at,
+       NULLIF(MAX(COALESCE((SELECT MAX(a.ts) FROM attempts a WHERE a.session_id = s.id), 0), COALESCE((SELECT MAX(b.ts + b.seconds * 1000) FROM breaks b WHERE b.session_id = s.id), 0)), 0) last_activity,
        (SELECT COUNT(*) FROM attempts a WHERE a.session_id = s.id) questions,
        (SELECT COUNT(*) FROM breaks b WHERE b.session_id = s.id) breaks,
        (SELECT COUNT(*) FROM breaks b WHERE b.session_id = s.id AND b.kind = 'prompted') prompted,

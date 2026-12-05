@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { SKILLS, SKILL, sayStep } from "../src/lib/skills";
-import { clampMultiplier, factIsFluent, factTargetMs, countsTowardMastery, masteryReached, blockSizes, blockInfo, sessionStatus, SESSION_RESUME_MS } from "../src/lib/rules";
+import { clampMultiplier, factIsFluent, factTargetMs, countsTowardMastery, masteryReached, blockSizes, blockInfo, sessionStatus, sessionEnd, flagLabels, SESSION_RESUME_MS } from "../src/lib/rules";
 import { evaluate, show } from "../src/lib/calc";
 
 describe("extra time on speed targets", () => {
@@ -122,5 +122,14 @@ describe("session status", () => {
     expect(sessionStatus(null, now - 60_000, now)).toBe("in progress");
     expect(sessionStatus(null, now - SESSION_RESUME_MS - 1, now)).toBe("left early");
     expect(sessionStatus(null, null, now)).toBe("left early"); // rows saved before last_seen existed
+    expect(sessionStatus(null, now - 60_000, now, now - 60_000)).toBe("left early"); // closed by a new start, even if recent
+    const base = { ended: null, left_at: null, last_seen: now - 60_000, last_activity: now - 60_000, started: now - 600_000 };
+    expect(sessionEnd(base, now)).toBeNull();                                          // in progress: no end yet
+    expect(sessionEnd({ ...base, left_at: now - 90_000 }, now)).toBe(now - 90_000);
+    expect(sessionEnd({ ...base, ended: now - 5 }, now)).toBe(now - 5);
+    expect(sessionEnd({ ...base, last_seen: null, last_activity: now - 3_600_000 }, now)).toBe(now - 3_600_000);
+    expect(flagLabels(",skipped")).toBe("explanation skipped");
+    expect(flagLabels("rushed,skipped")).toBe("rushed, explanation skipped");
+    expect(flagLabels(null)).toBe("");
   });
 });

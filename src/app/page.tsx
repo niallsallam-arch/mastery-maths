@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { SESSION_KEY } from "@/lib/rules";
 import Link from "next/link";
 import { api, Card, Login } from "@/components/ui";
 import { levelOf, TOP_LEVEL } from "@/lib/level";
@@ -16,7 +17,7 @@ export default function Home() {
   const [s, setS] = useState<State | null>(null);
   const [auth, setAuth] = useState<boolean | null>(null);
   const load = () => api<State>("state").then((x) => { setS(x); setAuth(true); }).catch(() => setAuth(false));
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); try { sessionStorage.removeItem(SESSION_KEY); } catch {} }, []); // every Start from here is a new session
   if (auth === false) return <Login role="student" onDone={load} />;
   if (!s) return null;
   const earned = s.rewards.reduce((a, r) => a + r.amount, 0);

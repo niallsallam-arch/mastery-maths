@@ -2,8 +2,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, Button, Card, Login } from "@/components/ui";
-import { formatDate, formatDateTime, DISPLAY_ZONE_LABEL } from "@/lib/time";
-import { sessionStatus } from "@/lib/rules";
+import { formatDate, formatDateTime, formatTime, DISPLAY_ZONE_LABEL } from "@/lib/time";
+import { sessionStatus, sessionEnd } from "@/lib/rules";
 
 type Skill = { id: string; title: string; strand: string; status: string; stage: number; level: number };
 type Data = {
@@ -14,7 +14,7 @@ type Data = {
   week: { attempts: number; accuracy: number | null; focus: number | null; careless: number; labelled: number };
   settings: { rewards: Record<string, number>; currency: string; interests: string; autoRead: boolean; minutes: number; shortMinutes: number; ai: boolean; name: string; timeMultiplier: number; calculator: boolean };
   ai: boolean;
-  sessions: { id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }[];
+  sessions: { id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; left_at: number | null; last_activity: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }[];
   attempts: { ts: number; skill: string; mode: string; correct: number; ms: number; flags: string; label: string; prompt: string; response: string; answer: string; calc: number | null }[];
 };
 
@@ -137,12 +137,13 @@ export default function Parent() {
         {d.sessions.length === 0 ? <p className="text-soft">No sessions yet.</p> : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-soft text-left"><tr><th className="py-1">When ({DISPLAY_ZONE_LABEL})</th><th>Status</th><th>Planned</th><th>Active</th><th>Questions</th><th>Breaks</th><th>Break time</th></tr></thead>
+              <thead className="text-soft text-left"><tr><th className="py-1">Started ({DISPLAY_ZONE_LABEL})</th><th>Ended</th><th>Status</th><th>Planned</th><th>Active</th><th>Questions</th><th>Breaks</th><th>Break time</th></tr></thead>
               <tbody>
                 {d.sessions.map((x) => (
                   <tr key={x.id} className="border-t border-line">
                     <td className="py-1 pr-2 whitespace-nowrap">{formatDateTime(x.started)}</td>
-                    <td className="pr-2">{STATUS_LABEL[sessionStatus(x.ended, x.last_seen, Date.now())]}</td>
+                    <td className="pr-2 whitespace-nowrap">{(() => { const e = sessionEnd(x, Date.now()); return e ? formatTime(e) : "–"; })()}</td>
+                    <td className="pr-2">{STATUS_LABEL[sessionStatus(x.ended, x.last_seen, Date.now(), x.left_at)]}</td>
                     <td className="pr-2">{x.minutes} min</td><td className="pr-2">{Math.round(x.active_ms / 60_000)} min</td><td className="pr-2">{x.questions}</td>
                     <td className="pr-2">{x.breaks}{x.prompted > 0 ? ` (${x.prompted} prompted)` : ""}</td><td>{x.breaks ? `${Math.round(x.break_seconds / 6) / 10} min` : "–"}</td>
                   </tr>
@@ -164,7 +165,7 @@ export default function Parent() {
                   <td className="py-1 pr-2 whitespace-nowrap">{formatDateTime(a.ts)}</td>
                   <td className="pr-2">{a.skill}</td><td className="pr-2">{a.mode}</td><td className="pr-2">{a.prompt}</td>
                   <td className={`pr-2 ${a.correct ? "" : "text-rose"}`}>{a.response}</td><td className="pr-2">{a.correct ? "✓" : a.answer}</td>
-                  <td className="pr-2">{(a.ms / 1000).toFixed(1)}</td><td className="pr-2">{a.calc ? "Used" : ""}</td><td>{[a.flags?.replace(/^,/, ""), a.label].filter(Boolean).join(" ")}</td>
+                  <td className="pr-2">{(a.ms / 1000).toFixed(1)}</td><td className="pr-2">{a.calc ? "Used" : ""}</td><td>{[a.flags, a.label === "careless" ? "slip" : a.label === "didnt_know" ? "didn't know" : a.label].filter(Boolean).join(", ")}</td>
                 </tr>
               ))}
             </tbody>

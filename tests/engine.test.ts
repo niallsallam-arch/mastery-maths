@@ -1,5 +1,6 @@
 // Drives the real engine against a throwaway local database, to prove the learner settings are wired through.
 import { describe, it, expect, beforeAll } from "vitest";
+import { sessionStatus, sessionEnd, flagLabels } from "../src/lib/rules";
 import { mkdtempSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -140,7 +141,7 @@ describe("engine with learner settings", () => {
   it("saves nothing until her first answer, then resumes the same session after a reload", async () => {
     const before = Number((await D.one<{ n: number }>("SELECT COUNT(*) n FROM sessions"))!.n);
     await D.run("UPDATE sessions SET ended = ? WHERE ended IS NULL", [Date.now()]); // close the sessions earlier tests left open
-    expect(await E.findResumable(20)).toBeNull();
+    expect(await E.findResumable(0, 20)).toBeNull();                               // a fresh Start names no session
 
     // page open: a question is served with no session yet, and no row is written
     const first = await E.nextItem(0, "facts");
@@ -155,15 +156,81 @@ describe("engine with learner settings", () => {
     await E.tickSession(id, 7 * 60_000);
 
     // reload: same session, clock where it was
-    expect(await E.findResumable(20)).toEqual({ sessionId: id, activeMs: 7 * 60_000, questions: 1, correct: 1 });
-    expect(await E.findResumable(10)).toBeNull();                                   // a different length starts fresh
-    expect(await E.findResumable(20, Date.now() + 31 * 60_000)).toBeNull();          // too long ago
+    expect(await E.findResumable(id, 20)).toEqual({ sessionId: id, activeMs: 7 * 60_000, questions: 1, correct: 1 });
+    expect(await E.findResumable(id, 10)).toBeNull();                                // a different length starts fresh
+    expect(await E.findResumable(id, 20, Date.now() + 31 * 60_000)).toBeNull();        // too long ago
     await E.tickSession(id, 20 * 60_000, true);
-    expect(await E.findResumable(20)).toBeNull();                                   // finished sessions are not reopened
+    expect(await E.findResumable(id, 20)).toBeNull();                               // finished sessions are not reopened
 
     const listed = (await E.recentSessions()).find((x) => Number(x.id) === id)!;
     expect(Number(listed.ended)).toBeGreaterThan(0);
     expect(Number(listed.last_seen)).toBeGreaterThan(0);
+  });
+
+  // Answers one main-work question in the given session. `right` picks the stored answer or a wrong one.
+  async function answerMain(sid: number, right: boolean) {
+    for (let i = 0; i < 20; i++) {
+      const next = await E.nextItem(sid, "main");
+      if ("example" in next && next.example) { await E.completeExample(next.example.skillId); continue; }
+      if ("intro" in next && next.intro) { await E.startChallenge(next.intro.grade); continue; }
+      if (!("item" in next) || !next.item) throw new Error("expected a question");
+      const row = await D.one<{ payload: string }>("SELECT payload FROM pending WHERE id = ?", [next.item.id]);
+      const answer = JSON.parse(row!.payload).problem.answer as string;
+      const response = right ? answer : "987654";
+      return { response, result: (await E.submit(next.item.id, response, 9000, false, sid))! };
+    }
+    throw new Error("no question served");
+  }
+
+  it("makes every start its own session and closes the one left open with its real end time", async () => {
+    const first = await E.startSession(20);
+    const a = await answerMain(first, true);
+    await E.tickSession(first, 5 * 60_000, false, true);
+    const lastAnswer = Number((await D.one<{ ts: number }>("SELECT ts FROM attempts WHERE id = ?", [a.result.attemptId]))!.ts);
+    await new Promise((r) => setTimeout(r, 15));
+
+    // she comes back 15 minutes later and presses Start: no session is named, so nothing is resumed
+    expect(await E.findResumable(0, 20)).toBeNull();
+    const second = await E.startSession(20);
+    expect(second).not.toBe(first);
+    await answerMain(second, true);
+    const brk = await E.startBreak(second, "self");
+    await E.endBreak(brk, 60);
+
+    const rows = await E.recentSessions();
+    const one = rows.find((x) => Number(x.id) === first)!, two = rows.find((x) => Number(x.id) === second)!;
+    expect([Number(one.questions), Number(one.breaks)]).toEqual([1, 0]);   // the first keeps its own answers
+    expect([Number(two.questions), Number(two.breaks)]).toEqual([1, 1]);   // the break belongs to the second
+    expect(Number(one.left_at)).toBe(lastAnswer);                           // closed at her last answer, not at the new start
+    expect(one.ended).toBeNull();
+    expect(sessionStatus(one.ended, one.last_seen, Date.now(), one.left_at)).toBe("left early");
+    expect(sessionEnd(one, Date.now())).toBe(lastAnswer);
+    expect(await E.findResumable(first, 20)).toBeNull();                    // a closed session is not picked up again
+    expect(sessionStatus(two.ended, two.last_seen, Date.now(), two.left_at)).toBe("in progress");
+  });
+
+  it("does not let the background save keep a session alive", async () => {
+    const id = await E.startSession(20);
+    await D.run("UPDATE sessions SET last_seen = ? WHERE id = ?", [Date.now() - 40 * 60_000, id]);
+    await E.tickSession(id, 60_000);                                        // the 30-second save from a tab left open
+    expect(await E.findResumable(id, 20)).toBeNull();
+    await E.tickSession(id, 90_000, false, true);                           // an answer does count
+    expect((await E.findResumable(id, 20))?.sessionId).toBe(id);
+  });
+
+  it("records an answered question as wrong with her answer, whatever she does on the explanation", async () => {
+    const id = await E.startSession(20);
+    const { response, result } = await answerMain(id, false);
+    expect(result.correct).toBe(false);
+    expect(await E.recordExplainTime(result.attemptId, 1500)).toEqual({ skipped: true });
+    const saved = (await D.one<{ response: string; correct: number; flags: string }>("SELECT response, correct, flags FROM attempts WHERE id = ?", [result.attemptId]))!;
+    expect(saved.response).toBe(response);
+    expect(Number(saved.correct)).toBe(0);
+    expect(flagLabels(saved.flags)).toBe("explanation skipped");
+    const film = await E.gameFilm(id);                                      // game film asks about the wrong answer, and shows it
+    expect(film.map((f) => [Number(f.id), f.response])).toContainEqual([result.attemptId, response]);
+    const listed = (await E.recentAttempts(5)).find((x) => x.response === response)!;
+    expect(Number(listed.correct)).toBe(0);
   });
 
   it("leaves empty page-open rows out of the sessions list", async () => {

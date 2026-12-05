@@ -27,7 +27,7 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 - `src/lib/skills.ts`: skill map (43 skills, Grades 3–8, prerequisite links) with deterministic problem generators. Every answer is computed in code.
 - `src/lib/check.ts`: answer marking (numbers, fractions incl. simplest/mixed/improper forms, remainders, choices).
 - `src/lib/engine.ts`: mastery engine. Rules: mastered at ≥8 grade-level attempts, ≥90% of last 10, last correct, within fluencyMs where set. Spaced checks at 1, 7, 21 days. Below 50% over 8 → prerequisites set to "check" (gap tracing). Facts in Leitner boxes, fluent ≤3 s. Every speed target is multiplied by the `timeMultiplier` setting; the "rushed" coaching threshold is not.
-- `src/lib/rules.ts`: pure rules with no database access (time multiplier, fact fluency, the mastery test, challenge block maths). `src/lib/calc.ts`: the calculator's expression evaluator (hand-written parser, no `eval`).
+- `src/lib/rules.ts`: pure rules with no database access (time multiplier, fact fluency, the mastery test, challenge block maths, session status and end time, flag labels). `src/lib/calc.ts`: the calculator's expression evaluator (hand-written parser, no `eval`).
 - `src/components/learner.tsx`: break screen, midpoint break offer, challenge checkpoint, worked example, calculator.
 - `src/lib/ai.ts`: Claude API. Explanations after a wrong answer (guarded: must contain the code-computed answer, else static steps shown) and the weekly parent summary. The AI never marks.
 - `src/lib/db.ts`: libSQL (local `local.db`; production Turso). Schema auto-creates. Columns added after the first release go in `ADDED_COLUMNS`, which adds each one only if it is missing, so the live database upgrades itself and keeps its rows. Never change or drop an existing column.
@@ -39,9 +39,11 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 ## Sessions (how time is counted and saved)
 - Active time is counted in the browser: one second at a time while the tab is visible, she is not on a break, and she has pressed a key or clicked in the last 60 seconds. Mouse movement does not count. Active time, not the wall clock, decides when a session ends.
 - Nothing is saved when the session page opens (`session/peek`). The session row is created on her first answer or first break (`session/start`).
-- Active time is saved with every answer and every 30 seconds, and each save stamps `sessions.last_seen`.
-- Resume: an unfinished session of the same planned length with activity in the last 30 minutes (`SESSION_RESUME_MS`) is carried on after a reload or a trip Home, with the clock where it was. `ended` is set only when she reaches the end screen.
-- Dashboard status comes from `sessionStatus`: Finished, In progress (unfinished, active in the last 30 minutes) or Left early. Rows with no answers and no breaks are not listed.
+- Active time is saved with every answer and every 30 seconds. `sessions.last_seen` is her last answer or break; the 30-second save does not move it, so a tab left open does not keep a session alive.
+- Every Start is its own session. `startSession` first closes any unfinished session by setting `sessions.left_at` to her last answer or break in it (`closeOpenSessions`). The dashboard also closes sessions quiet for 30 minutes when it loads. `ended` is set only when she reaches the end screen.
+- Resume is for a reload only: the session page keeps its session id in the tab's `sessionStorage` (`SESSION_KEY`) and passes it to `session/peek`; it is carried on if unfinished, not closed, and active in the last 30 minutes (`SESSION_RESUME_MS`). The home page clears the key, so going Home and pressing Start is a new session.
+- Dashboard status comes from `sessionStatus`: Finished, In progress or Left early; the Ended column comes from `sessionEnd`. Rows with no answers and no breaks are not listed.
+- Flags on an answer: `rushed` (wrong in under 2.5 s) and `skipped`, which means she pressed "Got it" within 4 s of the explanation appearing. It is about the explanation, never the question: an answered question always keeps her response and is marked wrong. Show flags through `flagLabels` ("explanation skipped"), never the raw value. The "Got it" button is disabled until the explanation has loaded.
 
 ## Settings (parent dashboard, stored in the `settings` table)
 - `rewards`, `currency`, `interests`, `autoRead`, `minutes`, `shortMinutes`, `ai`, `name`.
@@ -62,7 +64,7 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 ## Commands
 - `npm install --legacy-peer-deps`
 - `npm run dev` (dev passcodes: amira / parent)
-- `npx vitest run` (160 tests; generators checked at 400 problems per skill per level against an independent evaluator; `tests/rules.test.ts` covers the pure rules; `tests/engine.test.ts` drives the engine against a throwaway local database)
+- `npx vitest run` (163 tests; generators checked at 400 problems per skill per level against an independent evaluator; `tests/rules.test.ts` covers the pure rules; `tests/engine.test.ts` drives the engine against a throwaway local database)
 - `npx next build`
 
 ## Conventions

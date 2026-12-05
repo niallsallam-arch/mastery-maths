@@ -5,7 +5,7 @@ import * as E from "@/lib/engine";
 import { getSettings, saveSettings, one, run } from "@/lib/db";
 import { explain, parentSummary, aiAvailable } from "@/lib/ai";
 import { SKILL } from "@/lib/skills";
-import { factTargetMs } from "@/lib/rules";
+import { factTargetMs, flagLabels } from "@/lib/rules";
 
 export const dynamic = "force-dynamic";
 const ok = (d: unknown) => NextResponse.json(d);
@@ -31,14 +31,14 @@ async function handle(req: NextRequest, path: string[]) {
     if ((await currentRole()) !== "parent") return deny();
     if (route === "parent/overview") {
       const [ov, settings, attempts, sessions] = await Promise.all([E.overview(), getSettings(), E.recentAttempts(200), E.recentSessions(12)]);
-      return ok({ ...ov, settings, ai: aiAvailable(), sessions, attempts: attempts.map((a) => ({ ...a, skill: SKILL[a.skill_id]?.title ?? a.skill_id })) });
+      return ok({ ...ov, settings, ai: aiAvailable(), sessions, attempts: attempts.map((a) => ({ ...a, flags: flagLabels(a.flags), skill: SKILL[a.skill_id]?.title ?? a.skill_id })) });
     }
     if (route === "parent/settings") { await saveSettings(body); return ok(await getSettings()); }
     if (route === "parent/paid") { await run("UPDATE rewards SET paid = ? WHERE id = ?", [Date.now(), body.id]); return ok({}); }
     if (route === "parent/summary") {
       const [ov, attempts] = await Promise.all([E.overview(), E.recentAttempts(400)]);
       const weekAgo = Date.now() - 7 * 86_400_000;
-      const text = await parentSummary({ overview: { ...ov, rewards: undefined }, attempts: attempts.filter((a) => a.ts > weekAgo).map((a) => ({ skill: SKILL[a.skill_id]?.title ?? a.skill_id, mode: a.mode, correct: !!a.correct, seconds: Math.round(a.ms / 100) / 10, flags: a.flags, label: a.label })) });
+      const text = await parentSummary({ overview: { ...ov, rewards: undefined }, attempts: attempts.filter((a) => a.ts > weekAgo).map((a) => ({ skill: SKILL[a.skill_id]?.title ?? a.skill_id, mode: a.mode, correct: !!a.correct, seconds: Math.round(a.ms / 100) / 10, flags: flagLabels(a.flags), label: a.label })) });
       return ok({ text: text ?? "AI summaries need an ANTHROPIC_API_KEY." });
     }
     return deny();
@@ -50,10 +50,10 @@ async function handle(req: NextRequest, path: string[]) {
       const [ov, s] = await Promise.all([E.overview(), getSettings()]);
       return ok({ ...ov, settings: { name: s.name, autoRead: s.autoRead, minutes: s.minutes, shortMinutes: s.shortMinutes, currency: s.currency, rewards: s.rewards, factTargetMs: factTargetMs(s.timeMultiplier) } });
     }
-    case "session/peek": { // page open: nothing is saved yet; an unfinished session of this length is offered back
+    case "session/peek": { // page open: nothing is saved yet; a reload passes the session this tab was in, to carry it on
       const s = await getSettings();
       const minutes = body.short ? s.shortMinutes : s.minutes;
-      return ok({ minutes, resume: await E.findResumable(minutes) });
+      return ok({ minutes, resume: await E.findResumable(Number(body.resumeId) || 0, minutes) });
     }
     case "session/start": { // called on her first answer or first break
       const s = await getSettings();
@@ -68,7 +68,7 @@ async function handle(req: NextRequest, path: string[]) {
     case "answer": {
       const sid = Number(body.sessionId) || undefined;
       const r = await E.submit(String(body.itemId), String(body.response ?? ""), Number(body.ms) || 0, body.calc === true, sid);
-      if (r && sid && Number.isFinite(Number(body.activeMs))) await E.tickSession(sid, Number(body.activeMs)); // keeps the saved clock current to her last answer
+      if (r && sid && Number.isFinite(Number(body.activeMs))) await E.tickSession(sid, Number(body.activeMs), false, true); // keeps the saved clock current to her last answer
       return r ? ok(r) : NextResponse.json({ error: "expired" }, { status: 410 });
     }
     case "explain": {
