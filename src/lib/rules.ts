@@ -51,11 +51,27 @@ export function blockInfo(idx: number, total: number): BlockInfo {
 }
 
 // ── sessions
+/** Browser storage key for the session a tab is in (used only to carry on after a reload). */
+export const SESSION_KEY = "mm.session";
 /** A session left unfinished can be picked up again for this long after her last activity. */
 export const SESSION_RESUME_MS = 30 * 60_000;
 export type SessionStatus = "finished" | "in progress" | "left early";
-/** Finished means she reached the end screen. Otherwise it is still open for 30 minutes, then counts as left early. */
-export function sessionStatus(ended: number | null, lastSeen: number | null, now: number): SessionStatus {
+/** Finished means she reached the end screen. A session closed without that (`leftAt`) was left early. Otherwise it is still open for 30 minutes after her last answer or break. */
+export function sessionStatus(ended: number | null, lastSeen: number | null, now: number, leftAt: number | null = null): SessionStatus {
   if (ended) return "finished";
+  if (leftAt) return "left early";
   return lastSeen && now - lastSeen < SESSION_RESUME_MS ? "in progress" : "left early";
 }
+/** When a session ended: the end screen, or her last answer or break if she left early. Null while it is in progress. */
+export function sessionEnd(s: { ended: number | null; left_at: number | null; last_seen: number | null; last_activity: number | null; started: number }, now: number): number | null {
+  if (s.ended) return s.ended;
+  if (sessionStatus(null, s.last_seen, now, s.left_at) === "in progress") return null;
+  return s.left_at ?? s.last_activity ?? s.last_seen ?? s.started;
+}
+
+// ── flags
+/** She pressed "Got it" on the explanation sooner than this. The stored flag is "skipped"; it is about the explanation, never the question. */
+export const EXPLAIN_MIN_MS = 4000;
+const FLAG_LABEL: Record<string, string> = { skipped: "explanation skipped", rushed: "rushed" };
+/** Flags as shown to the parent and sent to the weekly summary. */
+export const flagLabels = (flags: string | null | undefined) => (flags ?? "").split(",").map((f) => f.trim()).filter(Boolean).map((f) => FLAG_LABEL[f] ?? f).join(", ");

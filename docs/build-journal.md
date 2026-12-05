@@ -157,3 +157,32 @@ Claude: at the end of any session that changes the project, add a dated entry he
 - Decide what "a session" is before counting them. It used to mean "the page was opened". It now means "she answered something".
 - Hide old data that no longer fits; do not delete it. The empty rows are still in the database if they are ever wanted.
 - One new column made two features possible: knowing when she was last active is what allows both the resume and the status.
+
+## 2026-12-05 · 11. Two sittings counted as one, and a flag that said the wrong thing
+
+**What happened.** After her sessions on 3 December the dashboard did not match what she did. She sat down twice, about fifteen minutes apart, and the sessions table showed one session holding both sets of answers. Three wrong answers also carried the flag "skipped", which read as if she had skipped the questions. Asked Claude to look into both before changing anything.
+
+**What the check found.**
+- The resume rule from entry 10 carried on any unfinished session of the same length with activity in the last 30 minutes. It could not tell a reload from sitting down again, so the second sitting was added to the first.
+- An unfinished session was never closed. "Left early" was worked out when the dashboard loaded, and no end time was stored or shown.
+- The "last active" stamp was moved by the 30-second background save, so a tab left open kept a session alive for as long as it stayed open.
+- Breaks are only logged when she presses the button or accepts an offer. A gap between answers is never counted as a break. That part was right.
+- "skipped" meant she pressed "Got it" less than four seconds after the feedback screen appeared. The answer itself was saved, with what she typed, as wrong. The four seconds started before the explanation had finished loading.
+- On a multiple-choice question the feedback screen showed a dash in place of her choice. The saved answer was right; only the screen was wrong.
+- One point could not be settled from the code: the merged row should have shown the first sitting's start time. Not chased further, because the fix does not depend on it.
+
+**What changed.**
+1. Every Start is its own session. Only a reload of the session page carries on, and only in the same tab.
+2. Starting a new session closes the one left open, stamped with the time of her last answer or break. The dashboard also closes anything quiet for 30 minutes. The sessions table has an Ended column.
+3. Only answers and breaks count as activity. The background save no longer does.
+4. The flag reads "explanation skipped" on the dashboard and in the weekly summary data. The stored value is unchanged, so old rows read correctly too.
+5. "Got it" waits until the explanation is on screen, and the four seconds start from there.
+6. The feedback screen shows her answer, typed or chosen.
+
+**How it was checked.** 163 automated tests (160 before): two starts fifteen minutes apart give two sessions, each with its own answers and breaks; the first is closed at her last answer; the background save does not keep a session alive; a wrong answer keeps her response whatever happens on the explanation, and game film shows it. Then a browser run on a scratch database in the live layout, holding one merged row like the real one: the new column was added, the old rows kept, a reload carried on, and Home then Start made a new session. A multiple-choice miss did not come up in the browser run, so that screen fix rests on the code and the type check.
+
+**Lessons.**
+- A rule that guesses intent from timing will guess wrong. "Within 30 minutes" looked safe until two real sittings fell inside it. The tab itself knows whether it was reloaded; ask it.
+- A label is read by someone who has not seen the code. "skipped" was accurate to the person who wrote it and misleading to the person reading the table.
+- When the person asking cannot answer a question, stop asking it. The parent is not in the room during a session, so the app has to record what happened clearly enough that nobody needs to remember.
+- Say what was not verified. One fix here was checked by reading, not by watching it run.
