@@ -142,7 +142,7 @@ export default function Parent() {
                 {d.sessions.map((x) => (
                   <tr key={x.id} className="border-t border-line">
                     <td className="py-1 pr-2 whitespace-nowrap">{formatDateTime(x.started)}</td>
-                    <td className="pr-2 whitespace-nowrap">{(() => { const e = sessionEnd(x, Date.now()); return e ? formatTime(e) : "–"; })()}</td>
+                    <td className="pr-2 whitespace-nowrap">{(() => { const e = sessionEnd(x, Date.now()); return !e ? "–" : formatDate(e) === formatDate(x.started) ? formatTime(e) : formatDateTime(e); })()}</td>
                     <td className="pr-2">{STATUS_LABEL[sessionStatus(x.ended, x.last_seen, Date.now(), x.left_at)]}</td>
                     <td className="pr-2">{x.minutes} min</td><td className="pr-2">{Math.round(x.active_ms / 60_000)} min</td><td className="pr-2">{x.questions}</td>
                     <td className="pr-2">{x.breaks}{x.prompted > 0 ? ` (${x.prompted} prompted)` : ""}</td><td>{x.breaks ? `${Math.round(x.break_seconds / 6) / 10} min` : "–"}</td>

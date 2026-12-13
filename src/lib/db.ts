@@ -32,7 +32,9 @@ async function migrate(c: Client) {
   await c.executeMultiple(SCHEMA);
   for (const [table, column, type] of ADDED_COLUMNS) {
     const cols = await c.execute(`SELECT name FROM pragma_table_info('${table}')`);
-    if (!cols.rows.some((r) => r.name === column)) await c.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    if (cols.rows.some((r) => r.name === column)) continue;
+    // Two servers can start at the same moment and both try to add the column; the second one finding it there is fine.
+    await c.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).catch((e) => { if (!/duplicate column/i.test(String(e?.message ?? e))) throw e; });
   }
 }
 
@@ -41,8 +43,10 @@ export async function db(): Promise<Client> {
     client = createClient({ url: process.env.TURSO_DATABASE_URL || "file:local.db", authToken: process.env.TURSO_AUTH_TOKEN });
     ready = migrate(client);
   }
-  await ready;
-  return client;
+  // If the start-up check fails (a brief database outage), forget it so the next request tries again.
+  // Without this, one failure would leave this server answering every request with an error until it was recycled.
+  try { await ready; } catch (e) { client = null; ready = null; throw e; }
+  return client!;
 }
 
 export async function all<T = Record<string, unknown>>(sql: string, args: InValue[] = []): Promise<T[]> {

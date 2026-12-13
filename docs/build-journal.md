@@ -186,3 +186,31 @@ Claude: at the end of any session that changes the project, add a dated entry he
 - A label is read by someone who has not seen the code. "skipped" was accurate to the person who wrote it and misleading to the person reading the table.
 - When the person asking cannot answer a question, stop asking it. The parent is not in the room during a session, so the app has to record what happened clearly enough that nobody needs to remember.
 - Say what was not verified. One fix here was checked by reading, not by watching it run.
+
+## 2026-12-13 · 12. Sessions she did that the dashboard did not show
+
+**What happened.** The dashboard showed nothing after 3 December, while she and her mother were sure she had done at least one session since. Asked Claude for a full review of the code for anything that could stop finished work from registering. The live data cannot be seen from a Claude session, so the review worked from the code and from tests that act out what a real laptop does.
+
+**What the review found.**
+- The likely cause: a page left open. If the session page stays open (a laptop lid closed and opened days later), the page still holds the old session and its clock. Every answer given there was filed under the old session row, with the old start date. A test acted this out and the answer landed in the old row. The work was saved; it was listed under the wrong day.
+- The Ended column from entry 11 showed a time with no date, so an old row that ended days later looked like one normal session.
+- If the database was briefly unreachable while a server was starting, that server answered every request with an error until it was replaced. Two servers starting at once could hit the same problem when adding a new column.
+- Several lost requests could strand her: a failed load of the next question left a blank screen, a question the server had already closed could be retried for ever, and a failed "finished" save left a completed session showing as left early.
+- The home page showed the passcode box for any failure, including a dropped connection.
+- Not a bug, but worth knowing: the active clock stops after 60 seconds with no key press or click, so time spent working on paper is not counted and a session can take longer than its planned minutes to reach the end screen.
+
+**What changed.**
+1. The server decides which session an answer belongs to. A session that is finished, closed or quiet for 30 minutes takes nothing more; the answer goes to a new session, dated today.
+2. The page checks itself. After 30 minutes without an answer or break, her next key press starts it again as a new session.
+3. Rows that already hold work from different sittings are split, one row per sitting, when the dashboard loads. Answers are only re-pointed, never removed, and the active time is shared out between the rows.
+4. The Ended column shows the date when it differs from the start.
+5. Lost requests are retried or stepped past, and a failed database start-up is forgotten so the next request tries again.
+6. The home page says "Could not connect" when that is what happened.
+
+**How it was checked.** 165 automated tests (163 before), including one that leaves a session three days and answers again, and one that splits a mixed row and confirms no answer is lost. Then the production build in a real browser on a scratch database: a page left 35 minutes started a new session on the next key press, and a seeded row holding three sittings came out as three rows on the right days.
+
+**Lessons.**
+- "The page was reloaded" is an assumption. Laptops sleep; a page can stay alive for days. Anything the page remembers has to be checked by the server before it is believed.
+- When two people say it happened and the record says it did not, suspect the record first.
+- A test that acts out the real-world sequence (close the lid, open it three days later) finds what reading the code does not.
+- This is still a best explanation, not a confirmed one. The check is in the data: answers dated after 3 December in the recent answers table.

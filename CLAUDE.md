@@ -42,6 +42,9 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 - Active time is saved with every answer and every 30 seconds. `sessions.last_seen` is her last answer or break; the 30-second save does not move it, so a tab left open does not keep a session alive.
 - Every Start is its own session. `startSession` first closes any unfinished session by setting `sessions.left_at` to her last answer or break in it (`closeOpenSessions`). The dashboard also closes sessions quiet for 30 minutes when it loads. `ended` is set only when she reaches the end screen.
 - Resume is for a reload only: the session page keeps its session id in the tab's `sessionStorage` (`SESSION_KEY`) and passes it to `session/peek`; it is carried on if unfinished, not closed, and active in the last 30 minutes (`SESSION_RESUME_MS`). The home page clears the key, so going Home and pressing Start is a new session.
+- A page left open is not trusted. Server: `liveSession` files an answer or break only under a session that is unfinished, not closed and active in the last 30 minutes; otherwise it goes to the newest open session or a new one, and the answer response carries the `sessionId` used. `tickSession` changes nothing on a finished or closed session. Client: after 30 minutes without an answer or break, the next key press or click reloads the page as a new session.
+- `splitGappedSessions` runs when the dashboard loads: a session row holding answers more than 30 minutes apart is split into one row per sitting. It only re-points `session_id` and shares out `active_ms`; no answer is removed.
+- A lost request must never strand her: loading the next question retries, a 410 on an answer moves on to a new question, the finish save retries, and `db()` forgets a failed start-up so the next request tries again.
 - Dashboard status comes from `sessionStatus`: Finished, In progress or Left early; the Ended column comes from `sessionEnd`. Rows with no answers and no breaks are not listed.
 - Flags on an answer: `rushed` (wrong in under 2.5 s) and `skipped`, which means she pressed "Got it" within 4 s of the explanation appearing. It is about the explanation, never the question: an answered question always keeps her response and is marked wrong. Show flags through `flagLabels` ("explanation skipped"), never the raw value. The "Got it" button is disabled until the explanation has loaded.
 
@@ -64,7 +67,7 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 ## Commands
 - `npm install --legacy-peer-deps`
 - `npm run dev` (dev passcodes: amira / parent)
-- `npx vitest run` (163 tests; generators checked at 400 problems per skill per level against an independent evaluator; `tests/rules.test.ts` covers the pure rules; `tests/engine.test.ts` drives the engine against a throwaway local database)
+- `npx vitest run` (165 tests; generators checked at 400 problems per skill per level against an independent evaluator; `tests/rules.test.ts` covers the pure rules; `tests/engine.test.ts` drives the engine against a throwaway local database)
 - `npx next build`
 
 ## Conventions
