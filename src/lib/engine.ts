@@ -171,6 +171,7 @@ export async function startChallenge(grade: number) {
 export interface SubmitResult {
   correct: boolean; answer: string; feedback?: string; steps: string[]; attemptId: number;
   coach?: string; factMs?: number; fluent?: boolean;
+  sessionId?: number;        // the session the answer was filed under; differs from the one sent if that one had gone stale
   factBestMs?: number;       // her fastest correct time on this fact over her previous 5 correct tries
   checkpoint?: { block: number; blocks: number; done: number; total: number }; // a challenge block has just been completed
   event?: { type: "mastered"; skill: string } | { type: "reopened"; skill: string } | { type: "traced"; skills: string[] } | { type: "challengeDone"; grade: number; correct: number; total: number; passed: boolean; reward: number; currency: string; holes: string[] };
@@ -185,6 +186,7 @@ export async function submit(itemId: string, response: string, ms: number, calcO
   const now = Date.now();
   const settings = await getSettings();
   const mult = settings.timeMultiplier;
+  const sid = await liveSession(p.sessionId || sessionId, now);
   const res = check(p.problem, response);
   const calc = calcOpened && settings.calculator && !!(p.skillId && SKILL[p.skillId]?.calculatorOk);
   const flags: string[] = [];
@@ -192,8 +194,8 @@ export async function submit(itemId: string, response: string, ms: number, calcO
   if (!res.correct && p.mode !== "fact" && ms < 2500 && !res.feedback) { flags.push("rushed"); coach = "That was very quick. Slow down and read it twice. Speed comes later."; }
 
   const ins = await run("INSERT INTO attempts(ts, session_id, skill_id, mode, level, prompt, answer, response, correct, ms, flags, payload, calc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    [now, p.sessionId || sessionId || null, p.skillId ?? `fact:${p.fact}`, p.mode, p.level, p.problem.prompt, p.problem.answer, response, res.correct ? 1 : 0, ms, flags.join(","), JSON.stringify({ steps: p.problem.steps, visual: p.problem.visual }), calc ? 1 : 0]);
-  const out: SubmitResult = { correct: res.correct, answer: p.problem.answer, feedback: res.feedback, steps: p.problem.steps, attemptId: Number(ins.lastInsertRowid), coach };
+    [now, sid, p.skillId ?? `fact:${p.fact}`, p.mode, p.level, p.problem.prompt, p.problem.answer, response, res.correct ? 1 : 0, ms, flags.join(","), JSON.stringify({ steps: p.problem.steps, visual: p.problem.visual }), calc ? 1 : 0]);
+  const out: SubmitResult = { correct: res.correct, answer: p.problem.answer, feedback: res.feedback, steps: p.problem.steps, attemptId: Number(ins.lastInsertRowid), coach, sessionId: sid ?? undefined };
 
   if (p.mode === "fact" && p.fact) {
     const f = await one<{ box: number }>("SELECT box FROM fact_state WHERE fact = ?", [p.fact]);
@@ -313,14 +315,27 @@ export async function startSession(minutes: number) {
   const r = await run("INSERT INTO sessions(started, minutes, last_seen) VALUES(?,?,?)", [now, minutes, now]);
   return Number(r.lastInsertRowid);
 }
-/** Saves the active-time clock. `activity` (an answer) also stamps `last_seen`; the background save does not. */
+/** Saves the active-time clock. `activity` (an answer) also stamps `last_seen`; the background save does not.
+ * A session that is finished or closed takes nothing more, so a page left open cannot change an old row. */
 export async function tickSession(id: number, activeMs: number, end = false, activity = false) {
   const now = Date.now();
   const sets = ["active_ms = MAX(active_ms, ?)"], args: number[] = [activeMs];
-  // An answer in the newest session reopens it if it had been closed for being quiet (she sat a while, then carried on in the same tab).
-  if (activity || end) { sets.push("last_seen = ?", "left_at = CASE WHEN id = (SELECT MAX(id) FROM sessions) THEN NULL ELSE left_at END"); args.push(now); }
+  if (activity || end) { sets.push("last_seen = ?"); args.push(now); }
   if (end) { sets.push("ended = ?"); args.push(now); }
-  await run(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`, [...args, id]);
+  await run(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ? AND ended IS NULL AND left_at IS NULL`, [...args, id]);
+}
+/** The session an answer or break belongs to. A session that is finished, closed, or quiet for 30 minutes takes
+ * nothing more: the work goes to the newest session still open, or to a new one. This is what stops a tab left
+ * open for days from filing today's work under an old session. Returns null only when no session was named. */
+export async function liveSession(id: number | undefined | null, now = Date.now(), create = true): Promise<number | null> {
+  if (!id) return null;
+  const open = "ended IS NULL AND left_at IS NULL AND last_seen >= ?", since = now - SESSION_RESUME_MS;
+  if (await one(`SELECT id FROM sessions WHERE id = ? AND ${open}`, [id, since])) return id;
+  const newest = await one<{ id: number }>(`SELECT id FROM sessions WHERE ${open} ORDER BY id DESC LIMIT 1`, [since]);
+  if (newest) return Number(newest.id);
+  if (!create) return null;
+  const old = await one<{ minutes: number }>("SELECT minutes FROM sessions WHERE id = ?", [id]);
+  return startSession(Number(old?.minutes) || (await getSettings()).minutes);
 }
 /** A reload of the session page carries on this session, if it is unfinished, not closed, and she was active in the last 30 minutes. */
 export async function findResumable(id: number, minutes: number, now = Date.now()) {
@@ -335,15 +350,48 @@ export async function findResumable(id: number, minutes: number, now = Date.now(
 export async function startBreak(sessionId: number, kind: "self" | "prompted") {
   const now = Date.now();
   const r = await run("INSERT INTO breaks(session_id, ts, seconds, kind) VALUES(?,?,0,?)", [sessionId, now, kind === "prompted" ? "prompted" : "self"]);
-  await run("UPDATE sessions SET last_seen = ? WHERE id = ? AND left_at IS NULL", [now, sessionId]);
+  await run("UPDATE sessions SET last_seen = ? WHERE id = ? AND ended IS NULL AND left_at IS NULL", [now, sessionId]);
   return Number(r.lastInsertRowid);
 }
 export async function endBreak(id: number, seconds: number) {
   await run("UPDATE breaks SET seconds = ? WHERE id = ?", [Math.max(0, Math.min(3600, Math.round(seconds) || 0)), id]);
-  await run("UPDATE sessions SET last_seen = ? WHERE id = (SELECT session_id FROM breaks WHERE id = ?) AND left_at IS NULL", [Date.now(), id]);
+  await run("UPDATE sessions SET last_seen = ? WHERE id = (SELECT session_id FROM breaks WHERE id = ?) AND ended IS NULL AND left_at IS NULL", [Date.now(), id]);
+}
+/** One-off tidy-up, safe to run every time: a session row that holds answers more than 30 minutes apart is really
+ * several sittings (a page left open and picked up again later). Each later sitting is moved to a row of its own.
+ * No answer or break is removed or altered apart from which session it points to; active time is shared out by answer time. */
+export async function splitGappedSessions() {
+  const hit = await all<{ session_id: number }>(
+    `SELECT DISTINCT session_id FROM (SELECT session_id, ts - LAG(ts) OVER (PARTITION BY session_id ORDER BY ts) gap FROM attempts WHERE session_id IS NOT NULL) WHERE gap > ?`, [SESSION_RESUME_MS]);
+  for (const h of hit) {
+    const id = Number(h.session_id);
+    const s = await one<{ minutes: number; active_ms: number; ended: number | null }>("SELECT minutes, active_ms, ended FROM sessions WHERE id = ?", [id]);
+    if (!s) continue;
+    const rows = (await all<{ ts: number; ms: number }>("SELECT ts, ms FROM attempts WHERE session_id = ? ORDER BY ts", [id])).map((r) => ({ ts: Number(r.ts), ms: Number(r.ms) || 0 }));
+    const chunks: { from: number; to: number; ms: number }[] = [];
+    for (const r of rows) {
+      const c = chunks[chunks.length - 1];
+      if (c && r.ts - c.to <= SESSION_RESUME_MS) { c.to = r.ts; c.ms += r.ms; } else chunks.push({ from: r.ts, to: r.ts, ms: r.ms });
+    }
+    if (chunks.length < 2) continue;
+    const totalMs = chunks.reduce((a, c) => a + c.ms, 0) || 1, active = Number(s.active_ms);
+    let given = 0;
+    for (let i = chunks.length - 1; i >= 0; i--) {
+      const c = chunks[i], last = i === chunks.length - 1;
+      const share = i === 0 ? active - given : Math.round((active * c.ms) / totalMs);
+      given += share;
+      const ended = last ? s.ended : null, leftAt = ended ? null : c.to;
+      if (i === 0) { await run("UPDATE sessions SET active_ms = ?, last_seen = ?, ended = ?, left_at = ? WHERE id = ?", [share, c.to, ended, leftAt, id]); continue; }
+      const until = last ? Number.MAX_SAFE_INTEGER : chunks[i + 1].from;
+      const made = Number((await run("INSERT INTO sessions(started, minutes, active_ms, last_seen, ended, left_at) VALUES(?,?,?,?,?,?)", [c.from, s.minutes, share, c.to, ended, leftAt])).lastInsertRowid);
+      await run("UPDATE attempts SET session_id = ? WHERE session_id = ? AND ts >= ? AND ts < ?", [made, id, c.from, until]);
+      await run("UPDATE breaks SET session_id = ? WHERE session_id = ? AND ts >= ? AND ts < ?", [made, id, c.from, until]);
+    }
+  }
 }
 export async function recentSessions(limit = 12) {
   // Rows with no answers and no breaks are left out: they are page opens from before sessions were created on the first answer.
+  await splitGappedSessions();
   await closeOpenSessions(Date.now() - SESSION_RESUME_MS); // anything quiet for 30 minutes is closed with its real end time
   return all<{ id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; left_at: number | null; last_activity: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }>(
     `SELECT s.id, s.started, s.minutes, s.active_ms, s.ended, s.last_seen, s.left_at,

@@ -16,9 +16,16 @@ type State = {
 export default function Home() {
   const [s, setS] = useState<State | null>(null);
   const [auth, setAuth] = useState<boolean | null>(null);
-  const load = () => api<State>("state").then((x) => { setS(x); setAuth(true); }).catch(() => setAuth(false));
+  const [down, setDown] = useState(false);
+  // Only a refused login shows the passcode box. Any other failure is a connection problem, and says so.
+  const load = () => api<State>("state").then((x) => { setS(x); setAuth(true); setDown(false); }).catch((e) => { if (e?.status === 401) setAuth(false); else setDown(true); });
   useEffect(() => { load(); try { sessionStorage.removeItem(SESSION_KEY); } catch {} }, []); // every Start from here is a new session
   if (auth === false) return <Login role="student" onDone={load} />;
+  if (down && !s) return (
+    <main className="min-h-screen grid place-items-center p-6 text-center">
+      <div><p className="text-xl mb-4">Could not connect. Check the internet, then try again.</p><button onClick={load} className="rounded-xl px-5 py-3 font-medium bg-teal text-white">Try again</button></div>
+    </main>
+  );
   if (!s) return null;
   const earned = s.rewards.reduce((a, r) => a + r.amount, 0);
   const cur = s.settings.currency;

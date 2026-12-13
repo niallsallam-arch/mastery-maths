@@ -62,13 +62,18 @@ async function handle(req: NextRequest, path: string[]) {
     }
     case "next": return ok(await E.nextItem(Number(body.sessionId) || 0, body.segment, typeof body.prefer === "string" ? body.prefer : undefined, typeof body.avoid === "string" ? body.avoid : undefined));
     case "example/done": await E.completeExample(String(body.skillId)); return ok({});
-    case "break/start": return ok({ id: await E.startBreak(Number(body.sessionId), body.kind === "prompted" ? "prompted" : "self") });
+    case "break/start": {
+      const sid = (await E.liveSession(Number(body.sessionId))) ?? Number(body.sessionId);
+      return ok({ id: await E.startBreak(sid, body.kind === "prompted" ? "prompted" : "self"), sessionId: sid });
+    }
     case "break/end": await E.endBreak(Number(body.id), Number(body.seconds)); return ok({});
     case "challenge/start": return ok({ id: await E.startChallenge(Number(body.grade)) });
     case "answer": {
       const sid = Number(body.sessionId) || undefined;
       const r = await E.submit(String(body.itemId), String(body.response ?? ""), Number(body.ms) || 0, body.calc === true, sid);
-      if (r && sid && Number.isFinite(Number(body.activeMs))) await E.tickSession(sid, Number(body.activeMs), false, true); // keeps the saved clock current to her last answer
+      // Keeps the saved clock current to her last answer. If the answer was moved to a newer session (the page had
+      // been left open), the page's old clock does not belong to that session, so it is not saved against it.
+      if (r?.sessionId && Number.isFinite(Number(body.activeMs))) await E.tickSession(r.sessionId, r.sessionId === sid ? Number(body.activeMs) : 0, false, true);
       return r ? ok(r) : NextResponse.json({ error: "expired" }, { status: 410 });
     }
     case "explain": {

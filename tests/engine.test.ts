@@ -209,13 +209,63 @@ describe("engine with learner settings", () => {
     expect(sessionStatus(two.ended, two.last_seen, Date.now(), two.left_at)).toBe("in progress");
   });
 
+  it("does not file new work under an old session when the tab was left open for days", async () => {
+    const old = await E.startSession(20);
+    await answerMain(old, true);
+    await E.tickSession(old, 15 * 60_000, false, true);
+    // three days pass with the tab open: the page still holds the old session and its clock
+    const THREE_DAYS = 3 * 86_400_000;
+    await D.run("UPDATE sessions SET started = started - ?, last_seen = last_seen - ? WHERE id = ?", [THREE_DAYS, THREE_DAYS, old]);
+    await D.run("UPDATE attempts SET ts = ts - ? WHERE session_id = ?", [THREE_DAYS, old]);
+    await E.tickSession(old, 15 * 60_000 + 30_000);                         // the 30-second save from the open tab changes nothing
+    const a = await answerMain(old, true);                                  // she answers in that same tab
+    const used = Number((await D.one<{ session_id: number }>("SELECT session_id FROM attempts WHERE id = ?", [a.result.attemptId]))!.session_id);
+    expect(used).not.toBe(old);                                             // the answer is in a session of its own
+    expect(a.result.sessionId).toBe(used);                                  // and the page is told which one
+    const b = await answerMain(old, true);                                  // a page that keeps sending the old id still lands in the new session
+    expect(b.result.sessionId).toBe(used);
+
+    const rows = await E.recentSessions();
+    const was = rows.find((x) => Number(x.id) === old)!, now = rows.find((x) => Number(x.id) === used)!;
+    expect(Number(was.questions)).toBe(1);
+    expect(sessionStatus(was.ended, was.last_seen, Date.now(), was.left_at)).toBe("left early");
+    expect(Date.now() - Number(was.left_at)).toBeGreaterThan(THREE_DAYS - 60_000);   // closed three days ago, not today
+    expect(Number(now.questions)).toBe(2);
+    expect(Date.now() - Number(now.started)).toBeLessThan(60_000);          // listed under today
+    await E.tickSession(old, 20 * 60_000, true);                            // the old page reaching its end screen does not reopen or finish the old row
+    expect((await E.recentSessions()).find((x) => Number(x.id) === old)!.ended).toBeNull();
+  });
+
+  it("splits a session that already holds work from different days", async () => {
+    const id = await E.startSession(20);
+    const t0 = Date.now() - 5 * 86_400_000, MIN = 60_000;
+    const add = (ts: number) => D.run("INSERT INTO attempts(ts, session_id, skill_id, mode, level, prompt, answer, response, correct, ms, flags, payload) VALUES(?,?,'g3.addsub','learn',2,'1 + 1','2','2',1,60000,'','{}')", [ts, id]);
+    for (const m of [0, 1, 2, 3]) await add(t0 + m * MIN);                              // first sitting: 4 answers
+    for (const m of [0, 1]) await add(t0 + 2 * 86_400_000 + m * MIN);                   // two days later, same row: 2 answers
+    await D.run("INSERT INTO breaks(session_id, ts, seconds, kind) VALUES(?,?,60,'self')", [id, t0 + 2 * 86_400_000 + 30_000]);
+    await D.run("UPDATE sessions SET started = ?, last_seen = ?, active_ms = ?, ended = ? WHERE id = ?", [t0, t0 + 2 * 86_400_000 + MIN, 12 * MIN, t0 + 2 * 86_400_000 + 2 * MIN, id]);
+    const before = Number((await D.one<{ n: number }>("SELECT COUNT(*) n FROM attempts"))!.n);
+
+    const rows = await E.recentSessions(50);
+    const first = rows.find((x) => Number(x.id) === id)!;
+    const second = rows.find((x) => Number(x.started) === t0 + 2 * 86_400_000)!;
+    expect([Number(first.questions), Number(first.breaks)]).toEqual([4, 0]);
+    expect([Number(second.questions), Number(second.breaks)]).toEqual([2, 1]);
+    expect(Number(first.left_at)).toBe(t0 + 3 * MIN);                                    // the first sitting ends at its own last answer
+    expect(first.ended).toBeNull();
+    expect(Number(second.ended)).toBe(t0 + 2 * 86_400_000 + 2 * MIN);                    // the finish belongs to the sitting that reached it
+    expect(Number(first.active_ms) + Number(second.active_ms)).toBe(12 * MIN);          // active time is shared out, not invented
+    expect(Number(first.active_ms)).toBe(8 * MIN);
+    expect(Number((await D.one<{ n: number }>("SELECT COUNT(*) n FROM attempts"))!.n)).toBe(before);   // no answer is lost
+    const again = await E.recentSessions(50);                                            // running it again changes nothing
+    expect(again.length).toBe(rows.length);
+  });
+
   it("does not let the background save keep a session alive", async () => {
     const id = await E.startSession(20);
     await D.run("UPDATE sessions SET last_seen = ? WHERE id = ?", [Date.now() - 40 * 60_000, id]);
     await E.tickSession(id, 60_000);                                        // the 30-second save from a tab left open
     expect(await E.findResumable(id, 20)).toBeNull();
-    await E.tickSession(id, 90_000, false, true);                           // an answer does count
-    expect((await E.findResumable(id, 20))?.sessionId).toBe(id);
   });
 
   it("records an answered question as wrong with her answer, whatever she does on the explanation", async () => {

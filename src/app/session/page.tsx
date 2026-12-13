@@ -4,13 +4,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { api, Button, Card, FractionBar, SpeakButton, speak } from "@/components/ui";
 import { levelOf } from "@/lib/level";
-import { SESSION_KEY } from "@/lib/rules";
+import { SESSION_KEY, SESSION_RESUME_MS } from "@/lib/rules";
 import { BreakScreen, Calculator, Checkpoint, Example, MidpointOffer, WorkedExample } from "@/components/learner";
 
 type Item = { id: string; mode: string; skillTitle?: string; grade?: number; prompt: string; speak: string; kind: string; choices?: string[]; unit?: string; visual?: { type: "fractionBar"; parts: number; shaded: number }; progress?: { idx: number; total: number; block: number; blocks: number; q: number; blockSize: number }; calculator?: boolean };
 type Intro = { grade: number; total: number; blocks: number; reward: number; currency: string; retake: boolean };
 type Check = { block: number; blocks: number; done: number; total: number };
-type Result = { correct: boolean; answer: string; feedback?: string; steps: string[]; attemptId: number; coach?: string; factMs?: number; fluent?: boolean; factBestMs?: number; checkpoint?: Check; event?: any };
+type Result = { correct: boolean; answer: string; feedback?: string; steps: string[]; attemptId: number; coach?: string; factMs?: number; fluent?: boolean; factBestMs?: number; checkpoint?: Check; event?: any; sessionId?: number };
 type FilmItem = { id: number; prompt: string; answer: string; response: string };
 type Segment = "facts" | "review" | "main";
 
@@ -29,6 +29,7 @@ export default function Page() { return <Suspense><Session /></Suspense>; }
 // The session this tab is in, kept for a reload. The home page clears it, so every Start is a new session.
 const remembered = () => { try { return Number(sessionStorage.getItem(SESSION_KEY)) || 0; } catch { return 0; } };
 const remember = (id: number) => { try { sessionStorage.setItem(SESSION_KEY, String(id)); } catch {} };
+const forget = () => { try { sessionStorage.removeItem(SESSION_KEY); } catch {} };
 
 function Session() {
   const router = useRouter();
@@ -61,20 +62,29 @@ function Session() {
   const sid = useRef<number | null>(null), creating = useRef<Promise<number> | null>(null);
   const paused = useRef(false), midOffered = useRef(false), calcOpened = useRef(false), pendingCheck = useRef<Check | null>(null), prefer = useRef<{ skillId: string; avoid: string } | null>(null);
   const brk = useRef<{ id: Promise<number | null>; started: number; resume: "item" | "next" } | null>(null);
+  // When she last answered or took a break on this page (or opened it). A page left open past the resume window
+  // starts again as a new session on her next key press or click, so old work and new work are never mixed.
+  const lastWork = useRef(Date.now()), done = useRef(false);
   const total = minutes * 60_000;
   const bounds = { facts: Math.max(2, Math.round(minutes * 0.15)) * 60_000, review: 0, film: total - Math.max(1, Math.round(minutes * 0.1)) * 60_000 };
   bounds.review = bounds.facts + Math.max(1, Math.round(minutes * 0.15)) * 60_000;
 
   // Active-time clock: only counts while the tab is visible, she has touched the keyboard or mouse in the last minute, and she is not on a break.
   useEffect(() => {
-    const touch = () => { lastInput.current = Date.now(); setIdle(false); };
-    window.addEventListener("keydown", touch); window.addEventListener("pointerdown", touch);
+    const restartIfStale = () => {
+      if (done.current || Date.now() - lastWork.current <= SESSION_RESUME_MS) return false;
+      forget(); window.location.reload();
+      return true;
+    };
+    const touch = () => { if (restartIfStale()) return; lastInput.current = Date.now(); setIdle(false); };
+    const shown = () => { if (document.visibilityState === "visible") restartIfStale(); };
+    window.addEventListener("keydown", touch); window.addEventListener("pointerdown", touch); document.addEventListener("visibilitychange", shown);
     const t = setInterval(() => {
       const quiet = Date.now() - lastInput.current;
       if (!paused.current && document.visibilityState === "visible" && quiet < 60_000) active.current += 1000;
       if (quiet > 45_000) setIdle(true);
     }, 1000);
-    return () => { clearInterval(t); window.removeEventListener("keydown", touch); window.removeEventListener("pointerdown", touch); };
+    return () => { clearInterval(t); window.removeEventListener("keydown", touch); window.removeEventListener("pointerdown", touch); document.removeEventListener("visibilitychange", shown); };
   }, []);
   useEffect(() => { const t = setInterval(() => { if (sid.current) api("tick", { sessionId: sid.current, activeMs: active.current }).catch(() => {}); }, 30_000); return () => clearInterval(t); }, []);
   function ensureSession(): Promise<number> {
@@ -116,12 +126,21 @@ function Session() {
     setSegment(seg);
     setResult(null); setAiText(undefined); setAnswer(""); setFlash(null);
     if (seg === "film") {
-      const f = sid.current ? await api<{ items: FilmItem[] }>("gamefilm", { sessionId: sid.current }) : { items: [] };
+      const f = sid.current ? await api<{ items: FilmItem[] }>("gamefilm", { sessionId: sid.current }).catch(() => ({ items: [] as FilmItem[] })) : { items: [] };
       setFilm(f.items); setPhase(f.items.length ? "film" : "summary");
-      if (!f.items.length && sid.current) api("tick", { sessionId: sid.current, activeMs: active.current, end: true });
+      if (!f.items.length) finish();
       return;
     }
-    const r = await api("next", { sessionId: sid.current ?? 0, segment: seg, prefer: prefer.current?.skillId, avoid: prefer.current?.avoid });
+    // A dropped connection must not leave her on a blank screen: try a few times before saying so.
+    let r: any = null;
+    for (let tries = 0; !r; tries++) {
+      try { r = await api("next", { sessionId: sid.current ?? 0, segment: seg, prefer: prefer.current?.skillId, avoid: prefer.current?.avoid }); }
+      catch (e: any) {
+        if (e?.status === 401) { router.push("/"); return; }
+        if (tries >= 4) { showToast("Could not load the next question. Check the internet, then reload this page."); return; }
+        await new Promise((res) => setTimeout(res, 1500 * (tries + 1)));
+      }
+    }
     prefer.current = null;
     if (r.empty) { reviewEmpty.current = true; return advance(true); }
     if (r.example) { setExample(r.example); setPhase("example"); if (autoRead) speak(r.example.speak); return; }
@@ -154,7 +173,7 @@ function Session() {
     brk.current = null;
     const elapsed = Date.now() - b.started;
     b.id.then((id) => { if (id !== null) api("break/end", { id, seconds: Math.round(elapsed / 1000) }).catch(() => {}); });
-    paused.current = false; lastInput.current = Date.now(); setIdle(false);
+    paused.current = false; lastInput.current = Date.now(); lastWork.current = Date.now(); setIdle(false);
     // Break time is not counted in the answer time. A fact is swapped for a new one so fact times stay honest.
     if (b.resume === "item" && item && item.mode !== "fact") { shownAt.current += elapsed; setPhase("item"); }
     else advance(true);
@@ -169,6 +188,9 @@ function Session() {
       const ms = Date.now() - shownAt.current;
       const sessionId = await ensureSession();
       const r = await api<Result>("answer", { itemId: item.id, response: resp, ms, calc: calcOpened.current, sessionId, activeMs: active.current });
+      lastWork.current = Date.now();
+      // The server files an answer under a live session only. If it moved this one to a new session, carry on in that one from zero.
+      if (r.sessionId && r.sessionId !== sessionId) { sid.current = r.sessionId; remember(r.sessionId); active.current = 0; midOffered.current = false; reviewEmpty.current = false; }
       pendingCheck.current = r.checkpoint ?? null;
       setStats((s) => ({ n: s.n + 1, c: s.c + (r.correct ? 1 : 0), fast: s.fast + (r.fluent ? 1 : 0), mastered: r.event?.type === "mastered" ? [...s.mastered, r.event.skill] : s.mastered }));
       if (r.event?.type === "mastered") showToast(`Mastered: ${r.event.skill}`);
@@ -184,7 +206,22 @@ function Session() {
       if (item.mode !== "fact" && !r.feedback?.startsWith("Right amount")) {
         api<{ text: string | null }>("explain", { attemptId: r.attemptId }).then((x) => setAiText(x.text)).catch(() => setAiText(null));
       } else setAiText(null);
-    } catch { busy.current = false; showToast("Something went wrong saving that. Try again."); }
+    } catch (e: any) {
+      busy.current = false;
+      if (e?.status === 401) { router.push("/"); return; }
+      // 410: this question is no longer open on the server (already answered, or timed out). Retrying can never work, so move on.
+      if (e?.status === 410) { showToast("That question had closed. Here is a new one."); advance(true); return; }
+      showToast("Something went wrong saving that. Try again.");
+    }
+  }
+
+  // Marks the session finished. Retried, because a session she completed must not show as left early over one lost request.
+  async function finish() {
+    done.current = true;
+    for (let tries = 0; sid.current && tries < 4; tries++) {
+      try { await api("tick", { sessionId: sid.current, activeMs: active.current, end: true }); return; }
+      catch { await new Promise((res) => setTimeout(res, 2000 * (tries + 1))); }
+    }
   }
 
   // The explanation timer starts when the explanation is on screen, not while it is still loading.
@@ -192,8 +229,10 @@ function Session() {
 
   async function gotIt() {
     if (result && item?.mode !== "fact") {
-      const r = await api<{ skipped: boolean }>("explain-time", { attemptId: result.attemptId, ms: Date.now() - feedbackAt.current });
-      if (r.skipped) showToast("Read the explanation through before moving on. That's where the learning happens.");
+      try {
+        const r = await api<{ skipped: boolean }>("explain-time", { attemptId: result.attemptId, ms: Date.now() - feedbackAt.current });
+        if (r.skipped) showToast("Read the explanation through before moving on. That's where the learning happens.");
+      } catch { /* a lost timing note must not stop her moving on */ }
     }
     afterAnswer();
   }
@@ -286,7 +325,7 @@ function Session() {
           <p className="text-xl mb-1">{intro.total} questions{intro.blocks > 1 ? ` in ${intro.blocks} short blocks` : ""}. Get every one right to pass.</p>
           {intro.reward > 0 && <p className="text-2xl font-semibold text-gold mb-6">100% earns {intro.currency}{intro.reward}</p>}
           <p className="text-soft mb-6">No rush. You can stop part way and carry on next time.</p>
-          <Button kind="gold" className="text-xl px-8 py-4" onClick={async () => { await api("challenge/start", { grade: intro.grade }); advance(true); }}>Start the challenge</Button>
+          <Button kind="gold" className="text-xl px-8 py-4" onClick={async () => { try { await api("challenge/start", { grade: intro.grade }); advance(true); } catch { showToast("Could not start it. Try again."); } }}>Start the challenge</Button>
         </Card>
       )}
 
@@ -334,8 +373,8 @@ function Session() {
   );
 
   async function label(l: "careless" | "didnt_know") {
-    await api("label", { attemptId: film[0].id, label: l });
+    await api("label", { attemptId: film[0].id, label: l }).catch(() => {}); // a lost label must not stop the session finishing
     const rest = film.slice(1); setFilm(rest);
-    if (!rest.length) { setPhase("summary"); if (sid.current) api("tick", { sessionId: sid.current, activeMs: active.current, end: true }); }
+    if (!rest.length) { setPhase("summary"); finish(); }
   }
 }
