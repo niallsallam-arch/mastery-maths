@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { passcodeFor, tokenFor, requireRole, currentRole, Role } from "@/lib/auth";
 import * as E from "@/lib/engine";
-import { getSettings, saveSettings, one, run } from "@/lib/db";
+import { getSettings, saveSettings, one, run, logEvent, recentEvents } from "@/lib/db";
 import { explain, parentSummary, aiAvailable } from "@/lib/ai";
 import { SKILL } from "@/lib/skills";
 import { factTargetMs, flagLabels } from "@/lib/rules";
@@ -11,7 +11,27 @@ export const dynamic = "force-dynamic";
 const ok = (d: unknown) => NextResponse.json(d);
 const deny = () => NextResponse.json({ error: "unauthorised" }, { status: 401 });
 
+/** A short name for the browser and device, for the activity log. */
+function device(req: NextRequest) {
+  const ua = req.headers.get("user-agent") ?? "";
+  const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "browser";
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux" : "device";
+  return `${browser} on ${os}`;
+}
+
+// Every request goes through here, so anything that goes wrong is written to the activity log and
+// answered with a readable error, never a blank failure.
 async function handle(req: NextRequest, path: string[]) {
+  try { return await handleRoute(req, path); }
+  catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error("api error", path.join("/"), e);
+    await logEvent("server error", `${path.join("/")}: ${message} (${device(req)})`);
+    return NextResponse.json({ error: "Something went wrong on the server." }, { status: 500 });
+  }
+}
+
+async function handleRoute(req: NextRequest, path: string[]) {
   const route = path.join("/");
   const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
 
@@ -20,7 +40,11 @@ async function handle(req: NextRequest, path: string[]) {
     if (role !== "student" && role !== "parent") return deny();
     const expected = passcodeFor(role);
     if (process.env.NODE_ENV === "production" && !process.env[role === "student" ? "STUDENT_PASSCODE" : "PARENT_PASSCODE"]) return NextResponse.json({ error: "Passcodes not configured" }, { status: 500 });
-    if (String(body.passcode || "").trim().toLowerCase() !== expected.toLowerCase()) return NextResponse.json({ error: "That passcode didn't work." }, { status: 401 });
+    if (String(body.passcode || "").trim().toLowerCase() !== expected.toLowerCase()) {
+      if (role === "student") await logEvent("login failed", device(req));
+      return NextResponse.json({ error: "That passcode didn't work." }, { status: 401 });
+    }
+    if (role === "student") await logEvent("login", device(req));
     (await cookies()).set("m_auth", tokenFor(role), { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 60 * 60 * 24 * 180, path: "/" });
     return ok({ role });
   }
@@ -30,8 +54,8 @@ async function handle(req: NextRequest, path: string[]) {
   if (route.startsWith("parent/")) {
     if ((await currentRole()) !== "parent") return deny();
     if (route === "parent/overview") {
-      const [ov, settings, attempts, sessions] = await Promise.all([E.overview(), getSettings(), E.recentAttempts(200), E.recentSessions(12)]);
-      return ok({ ...ov, settings, ai: aiAvailable(), sessions, attempts: attempts.map((a) => ({ ...a, flags: flagLabels(a.flags), skill: SKILL[a.skill_id]?.title ?? a.skill_id })) });
+      const [ov, settings, attempts, sessions, events] = await Promise.all([E.overview(), getSettings(), E.recentAttempts(200), E.recentSessions(12), recentEvents(80)]);
+      return ok({ ...ov, settings, ai: aiAvailable(), sessions, events, attempts: attempts.map((a) => ({ ...a, flags: flagLabels(a.flags), skill: SKILL[a.skill_id]?.title ?? a.skill_id })) });
     }
     if (route === "parent/settings") { await saveSettings(body); return ok(await getSettings()); }
     if (route === "parent/paid") { await run("UPDATE rewards SET paid = ? WHERE id = ?", [Date.now(), body.id]); return ok({}); }
@@ -44,21 +68,30 @@ async function handle(req: NextRequest, path: string[]) {
     return deny();
   }
 
-  if (!(await requireRole("student"))) return deny();
+  const role = await currentRole();
+  if (!role) return deny();
+  const who = role === "student" ? "" : "parent login, "; // the parent can open the student pages too; the log says so
+  // The page reports a request that failed in the browser (also ones saved up while offline).
+  if (route === "log") { await logEvent("page error", `${who}${String(body.what ?? "").slice(0, 300)} (${device(req)})`); return ok({}); }
   switch (route) {
     case "state": {
+      if (body.from === "home" || req.nextUrl.searchParams.get("from") === "home") await logEvent("home opened", `${who}${device(req)}`);
       const [ov, s] = await Promise.all([E.overview(), getSettings()]);
       return ok({ ...ov, settings: { name: s.name, autoRead: s.autoRead, minutes: s.minutes, shortMinutes: s.shortMinutes, currency: s.currency, rewards: s.rewards, factTargetMs: factTargetMs(s.timeMultiplier) } });
     }
     case "session/peek": { // page open: nothing is saved yet; a reload passes the session this tab was in, to carry it on
       const s = await getSettings();
       const minutes = body.short ? s.shortMinutes : s.minutes;
-      return ok({ minutes, resume: await E.findResumable(Number(body.resumeId) || 0, minutes) });
+      const resume = await E.findResumable(Number(body.resumeId) || 0, minutes);
+      await logEvent("session page opened", `${who}${minutes} min${resume ? `, carrying on session ${resume.sessionId}` : ""}, ${device(req)}`);
+      return ok({ minutes, resume });
     }
     case "session/start": { // called on her first answer or first break
       const s = await getSettings();
       const minutes = body.short ? s.shortMinutes : s.minutes;
-      return ok({ sessionId: await E.startSession(minutes), minutes });
+      const sessionId = await E.startSession(minutes);
+      await logEvent("session started", `${who}session ${sessionId}, ${minutes} min`);
+      return ok({ sessionId, minutes });
     }
     case "next": return ok(await E.nextItem(Number(body.sessionId) || 0, body.segment, typeof body.prefer === "string" ? body.prefer : undefined, typeof body.avoid === "string" ? body.avoid : undefined));
     case "example/done": await E.completeExample(String(body.skillId)); return ok({});
@@ -88,7 +121,10 @@ async function handle(req: NextRequest, path: string[]) {
     case "explain-time": return ok(await E.recordExplainTime(Number(body.attemptId), Number(body.ms)));
     case "gamefilm": return ok({ items: await E.gameFilm(Number(body.sessionId)) });
     case "label": await E.labelAttempt(Number(body.attemptId), body.label); return ok({});
-    case "tick": await E.tickSession(Number(body.sessionId), Number(body.activeMs), !!body.end); return ok({});
+    case "tick":
+      await E.tickSession(Number(body.sessionId), Number(body.activeMs), !!body.end);
+      if (body.end) await logEvent("session finished", `${who}session ${Number(body.sessionId)}, ${Math.round(Number(body.activeMs) / 60_000)} active min`);
+      return ok({});
   }
   return NextResponse.json({ error: "not found" }, { status: 404 });
 }

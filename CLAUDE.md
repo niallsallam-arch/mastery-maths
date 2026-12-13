@@ -48,6 +48,10 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 - Dashboard status comes from `sessionStatus`: Finished, In progress or Left early; the Ended column comes from `sessionEnd`. Rows with no answers and no breaks are not listed.
 - Flags on an answer: `rushed` (wrong in under 2.5 s) and `skipped`, which means she pressed "Got it" within 4 s of the explanation appearing. It is about the explanation, never the question: an answered question always keeps her response and is marked wrong. Show flags through `flagLabels` ("explanation skipped"), never the raw value. The "Got it" button is disabled until the explanation has loaded.
 
+## Activity log
+- `events` table, written by `logEvent` in `src/lib/db.ts` (never throws) and shown newest first on the parent dashboard. It records student logins and failed logins, home and session pages opened, sessions started and finished, server errors (every API request is wrapped in `handle`), and page errors (`api()` in `src/components/ui.tsx` reports any failed request, keeping it in `localStorage` to send later if there is no connection). Entries made under the parent login say so.
+- When something is reported that the record does not show, read the log first. Do not conclude from code alone.
+
 ## Settings (parent dashboard, stored in the `settings` table)
 - `rewards`, `currency`, `interests`, `autoRead`, `minutes`, `shortMinutes`, `ai`, `name`.
 - Learner settings: `timeMultiplier` (1.0 to 2.0, default 1.5, "Extra time on speed targets", clamped on save) and `calculator` (default on, "Calculator on applied problems").
@@ -67,7 +71,7 @@ Goal: take her through Grades 3 to 8 to genuine mastery, so she is solid at Grad
 ## Commands
 - `npm install --legacy-peer-deps`
 - `npm run dev` (dev passcodes: amira / parent)
-- `npx vitest run` (165 tests; generators checked at 400 problems per skill per level against an independent evaluator; `tests/rules.test.ts` covers the pure rules; `tests/engine.test.ts` drives the engine against a throwaway local database)
+- `npx vitest run` (166 tests; generators checked at 400 problems per skill per level against an independent evaluator; `tests/rules.test.ts` covers the pure rules; `tests/engine.test.ts` drives the engine against a throwaway local database)
 - `npx next build`
 
 ## Conventions

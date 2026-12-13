@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS pending (id TEXT PRIMARY KEY, created INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS breaks (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, ts INTEGER NOT NULL, seconds INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS breaks_session ON breaks(session_id);
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT);
 `;
 
 // Columns added after the first release. Each is added only if it is missing, so an existing database
@@ -98,4 +99,19 @@ export async function saveSettings(patch: Partial<Settings>) {
     const val = k === "timeMultiplier" ? clampMultiplier(v) : k === "calculator" ? !!v : v;
     await run("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [k, JSON.stringify(val)]);
   }
+}
+
+// ── Activity log
+// A plain record of what happened on the site (logins, pages opened, sessions started and finished, and anything
+// that went wrong), so the parent dashboard can show what took place without anyone having to remember.
+export type EventKind = "login" | "login failed" | "home opened" | "session page opened" | "session started" | "session finished" | "server error" | "page error";
+/** Never throws: a failed log entry must not break the request it describes. */
+export async function logEvent(kind: EventKind, detail = "") {
+  try {
+    await run("INSERT INTO events(ts, kind, detail) VALUES(?,?,?)", [Date.now(), kind, detail.slice(0, 500)]);
+    if (Math.random() < 0.02) await run("DELETE FROM events WHERE ts < ?", [Date.now() - 90 * 86_400_000]);
+  } catch (e) { console.error("could not write activity log", kind, detail, e); }
+}
+export async function recentEvents(limit = 80) {
+  return all<{ ts: number; kind: string; detail: string | null }>("SELECT ts, kind, detail FROM events ORDER BY id DESC LIMIT ?", [limit]);
 }

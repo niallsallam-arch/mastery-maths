@@ -18,7 +18,7 @@ export default function Home() {
   const [auth, setAuth] = useState<boolean | null>(null);
   const [down, setDown] = useState(false);
   // Only a refused login shows the passcode box. Any other failure is a connection problem, and says so.
-  const load = () => api<State>("state").then((x) => { setS(x); setAuth(true); setDown(false); }).catch((e) => { if (e?.status === 401) setAuth(false); else setDown(true); });
+  const load = () => api<State>("state?from=home").then((x) => { setS(x); setAuth(true); setDown(false); }).catch((e) => { if (e?.status === 401) setAuth(false); else setDown(true); });
   useEffect(() => { load(); try { sessionStorage.removeItem(SESSION_KEY); } catch {} }, []); // every Start from here is a new session
   if (auth === false) return <Login role="student" onDone={load} />;
   if (down && !s) return (

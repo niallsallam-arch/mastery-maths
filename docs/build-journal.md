@@ -214,3 +214,19 @@ Claude: at the end of any session that changes the project, add a dated entry he
 - When two people say it happened and the record says it did not, suspect the record first.
 - A test that acts out the real-world sequence (close the lid, open it three days later) finds what reading the code does not.
 - This is still a best explanation, not a confirmed one. The check is in the data: answers dated after 3 December in the recent answers table.
+
+## 2026-12-13 · 13. The record still said no, so the app now keeps a log
+
+**What happened.** After entry 12 went live, screenshots of the dashboard showed the truth of the data: the last answer saved was on 3 December at 4:52 pm. Nothing after that date had reached the database at all. The two sittings on 3 December were also two separate rows all along, 12 questions and 23.
+
+**What that means.** The explanation in entry 12 (a page left open filing work under an old row) is a real fault and stays fixed, but it is not what happened here. There was no later work to move. Whatever happened on the days she sat down after 3 December, no answer was saved, and the code alone cannot say why: she may not have reached a question, a request may have failed, or the site may not have loaded. Nobody was watching and the app kept no record of anything except answers.
+
+**What changed.** The dashboard has an activity log. It records each student login and failed login, the home page and session page being opened, each session started and finished, every error on the server, and every request that failed in her browser. A failure with no connection is kept in the browser and sent the next time a request works. The dashboard itself now shows an error as an error, not as a passcode box.
+
+**How it was checked.** 166 automated tests (165 before). Then the production build in a browser: a wrong passcode, a login, a session started and a forced failed answer each appeared in the log with the time and the device.
+
+**Lessons.**
+- Look at the data before explaining it. Two rounds of fixes were built on a reading of the code; one screenshot of the answers table showed the premise was wrong.
+- A confirmation is only as good as the question. "More than 23 answers on 3 December" was true, and meant two sittings that day, not later work.
+- An app used by someone who is not the person checking it needs to say what happened. Answers were the only thing recorded, so a visit with no answers left no trace.
+- Fixes for faults that were not the cause are still worth keeping, but say plainly that the cause is not yet found.

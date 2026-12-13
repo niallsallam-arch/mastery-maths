@@ -283,6 +283,16 @@ describe("engine with learner settings", () => {
     expect(Number(listed.correct)).toBe(0);
   });
 
+  it("keeps an activity log, newest first, and never throws from it", async () => {
+    await D.logEvent("login", "Chrome on Mac");
+    await D.logEvent("server error", "answer: " + "x".repeat(900));
+    const ev = await D.recentEvents(2);
+    expect(ev.map((e) => e.kind)).toEqual(["server error", "login"]);
+    expect(ev[0].detail!.length).toBe(500);                                 // long messages are cut, not refused
+    expect(Date.now() - Number(ev[1].ts)).toBeLessThan(5000);
+    await expect(D.logEvent("login", null as unknown as string)).resolves.toBeUndefined(); // a bad entry is swallowed
+  });
+
   it("leaves empty page-open rows out of the sessions list", async () => {
     const r = await D.run("INSERT INTO sessions(started, minutes) VALUES(?, 20)", [Date.now()]);
     expect((await E.recentSessions(50)).some((x) => Number(x.id) === Number(r.lastInsertRowid))).toBe(false);

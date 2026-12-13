@@ -14,6 +14,7 @@ type Data = {
   week: { attempts: number; accuracy: number | null; focus: number | null; careless: number; labelled: number };
   settings: { rewards: Record<string, number>; currency: string; interests: string; autoRead: boolean; minutes: number; shortMinutes: number; ai: boolean; name: string; timeMultiplier: number; calculator: boolean };
   ai: boolean;
+  events: { ts: number; kind: string; detail: string | null }[];
   sessions: { id: number; started: number; minutes: number; active_ms: number; ended: number | null; last_seen: number | null; left_at: number | null; last_activity: number | null; questions: number; breaks: number; prompted: number; break_seconds: number }[];
   attempts: { ts: number; skill: string; mode: string; correct: number; ms: number; flags: string; label: string; prompt: string; response: string; answer: string; calc: number | null }[];
 };
@@ -30,9 +31,12 @@ export default function Parent() {
   const [auth, setAuth] = useState<boolean | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const load = () => api<Data>("parent/overview").then((x) => { setD(x); setAuth(true); }).catch(() => setAuth(false));
+  const [fail, setFail] = useState<string | null>(null);
+  // Only a refused login shows the passcode box. Any other failure is shown as what it is.
+  const load = () => api<Data>("parent/overview").then((x) => { setD(x); setAuth(true); setFail(null); }).catch((e) => { if (e?.status === 401) setAuth(false); else setFail(e?.message || "Request failed"); });
   useEffect(() => { load(); }, []);
   if (auth === false) return <Login role="parent" onDone={load} />;
+  if (fail && !d) return <main className="max-w-xl mx-auto px-5 py-16"><Card><h1 className="text-xl font-semibold mb-2">The dashboard could not load</h1><p className="text-soft mb-4">{fail}</p><Button onClick={load}>Try again</Button></Card></main>;
   if (!d) return null;
   const s = d.settings, cur = s.currency;
   const owed = d.rewards.filter((r) => !r.paid);
@@ -146,6 +150,26 @@ export default function Parent() {
                     <td className="pr-2">{STATUS_LABEL[sessionStatus(x.ended, x.last_seen, Date.now(), x.left_at)]}</td>
                     <td className="pr-2">{x.minutes} min</td><td className="pr-2">{Math.round(x.active_ms / 60_000)} min</td><td className="pr-2">{x.questions}</td>
                     <td className="pr-2">{x.breaks}{x.prompted > 0 ? ` (${x.prompted} prompted)` : ""}</td><td>{x.breaks ? `${Math.round(x.break_seconds / 6) / 10} min` : "–"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card className="mb-6">
+        <h2 className="text-xl font-semibold mb-1">Activity log</h2>
+        <p className="text-soft text-sm mb-3">Every login, page opened, session started or finished, and anything that went wrong, newest first. Times in {DISPLAY_ZONE_LABEL}.</p>
+        {d.events.length === 0 ? <p className="text-soft">Nothing logged yet. Entries start from the day this log was added.</p> : (
+          <div className="overflow-y-auto max-h-96">
+            <table className="w-full text-sm">
+              <tbody>
+                {d.events.map((e, i) => (
+                  <tr key={i} className="border-t border-line align-top">
+                    <td className="py-1 pr-3 whitespace-nowrap">{formatDateTime(e.ts)}</td>
+                    <td className={`pr-3 whitespace-nowrap ${/error|failed/.test(e.kind) ? "text-rose font-medium" : ""}`}>{e.kind}</td>
+                    <td className="text-soft">{e.detail}</td>
                   </tr>
                 ))}
               </tbody>

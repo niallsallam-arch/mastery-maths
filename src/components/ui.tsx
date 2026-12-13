@@ -1,10 +1,39 @@
 "use client";
 import { ReactNode, useEffect, useState } from "react";
 
+// Requests that failed are reported to the activity log on the parent dashboard. If the report itself cannot be
+// sent (no connection), it is kept in this browser and sent the next time a request works.
+const UNSENT = "mm.unsent";
+function report(what: string) {
+  const line = `${new Date().toISOString()} ${what}`;
+  fetch("/api/log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ what: line }) })
+    .then((r) => { if (!r.ok) throw new Error(); })
+    .catch(() => { try { const q = JSON.parse(localStorage.getItem(UNSENT) || "[]"); q.push(line); localStorage.setItem(UNSENT, JSON.stringify(q.slice(-20))); } catch {} });
+}
+function flushUnsent() {
+  try {
+    const q: string[] = JSON.parse(localStorage.getItem(UNSENT) || "[]");
+    if (!q.length) return;
+    localStorage.removeItem(UNSENT);
+    for (const line of q) fetch("/api/log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ what: `(sent later) ${line}` }) }).catch(() => {});
+  } catch {}
+}
+
 export async function api<T = any>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(`/api/${path}`, { method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const j = await r.json();
-  if (!r.ok) throw Object.assign(new Error(j.error || "Request failed"), { status: r.status });
+  let r: Response;
+  try {
+    r = await fetch(`/api/${path}`, { method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch (e) {
+    if (path !== "log") report(`${path}: no connection (${e instanceof Error ? e.message : e})`);
+    throw Object.assign(new Error("No connection"), { status: 0 });
+  }
+  const j = await r.json().catch(() => null);
+  if (!r.ok || j === null) {
+    // 401 is simply "not logged in"; anything else is worth a line in the log.
+    if (r.status !== 401 && path !== "log" && !path.startsWith("parent/")) report(`${path}: failed with ${r.status}${j?.error ? ` (${j.error})` : ""}`);
+    throw Object.assign(new Error(j?.error || "Request failed"), { status: r.status });
+  }
+  if (path !== "log") flushUnsent();
   return j;
 }
 
